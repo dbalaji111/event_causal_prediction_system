@@ -9,3 +9,6 @@ chain_runs/
 deploy/runtime/
 **/collector_state.json
 redflag_market_kit/.venv/
+
+# output of redflag_market_kit/demo/causal_chain_bayes.py (contains article text)
+redflag_market_kit/demo/causal_bayes_output/

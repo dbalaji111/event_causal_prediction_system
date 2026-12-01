@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Causal Chains</title>
+<script src="__VIZ_JS__"></script>
+<style>
+:root{--bg:#f7f6f2;--panel:#ffffff;--ink:#1d1d1b;--muted:#66645e;--line:#dcd9d0;--edge:#4a4842;--accent:#9a6b00;--chip:#f1eee6;--good:#2e7d32}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#16161a;--panel:#1f1f24;--ink:#ecebe6;--muted:#a3a19a;--line:#34343b;--edge:#c9c6bd;--accent:#f2c14e;--chip:#2a2a30;--good:#7bc67e}}
+:root[data-theme="dark"]{--bg:#16161a;--panel:#1f1f24;--ink:#ecebe6;--muted:#a3a19a;--line:#34343b;--edge:#c9c6bd;--accent:#f2c14e;--chip:#2a2a30;--good:#7bc67e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+.wrap{max-width:1400px;margin:0 auto;padding:18px 16px 40px}
+h1{font-size:20px;margin:0 0 2px}
+.sub{color:var(--muted);margin:0 0 14px;max-width:900px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:end;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px}
+.bar label{display:flex;flex-direction:column;font-size:12px;color:var(--muted);gap:3px}
+.bar input,.bar select,.bar button{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:6px 8px}
+.bar button{cursor:pointer}.bar button:hover{border-color:var(--accent)}
+.search{position:relative;flex:1 1 280px;min-width:0}
+.search input{width:100%}
+#results{position:absolute;z-index:5;left:0;right:0;top:100%;background:var(--panel);border:1px solid var(--line);border-radius:8px;max-height:320px;overflow:auto;display:none;box-shadow:0 8px 24px rgba(0,0,0,.18)}
+#results div{padding:6px 9px;cursor:pointer;border-bottom:1px solid var(--line)}
+#results div:hover{background:var(--chip)}
+#results small{color:var(--muted)}
+.tabs{display:flex;gap:6px;margin-bottom:8px}
+.tabs button{font:inherit;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:6px 12px;border-radius:7px;cursor:pointer}
+.tabs button.on{border-color:var(--accent);color:var(--accent);font-weight:600}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:12px}
+@media (max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+#graph{overflow:auto;min-height:320px;max-height:78vh}
+#graph svg{display:block;height:auto}
+#graph .edge path{stroke:var(--edge)}#graph .edge polygon{fill:var(--edge);stroke:var(--edge)}
+#graph .edge text{fill:var(--muted)}
+#graph .node{cursor:pointer}
+.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--muted);margin:8px 0 0}
+.dotk{display:inline-block;width:18px;height:11px;border-radius:50%;vertical-align:-1px;margin-right:4px;border:1px solid #6b5a00}
+h2{font-size:14px;margin:0 0 6px}
+.ev h3{font-size:14px;margin:0 0 4px}
+.ev p{margin:4px 0;font-size:13px}.ev b{color:var(--muted);font-weight:600}
+table{border-collapse:collapse;width:100%;font-size:12px}
+th,td{text-align:left;padding:4px 5px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600}
+td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.note{font-size:12px;color:var(--muted);margin-top:10px}
+.pill{display:inline-block;background:var(--chip);border-radius:20px;padding:1px 8px;font-size:12px;margin:2px 4px 2px 0}
+#msg{color:var(--muted);padding:30px 6px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Causal Chains</h1>
+  <p class="sub" id="sub"></p>
+
+  <div class="bar">
+    <div class="search"><label>Start event (search headlines)<input id="q" placeholder="e.g. Fed rate cut, tariffs, ETF outflows" autocomplete="off"></label><div id="results"></div></div>
+    <label>Steps<select id="depth"><option>1</option><option>2</option><option selected>3</option><option>4</option></select></label>
+    <label>Branches<select id="branch"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
+    <label>Min confidence<select id="conf"><option value="0.8">80%</option><option value="0.9">90%</option><option value="0.95">95%</option><option value="0.99">99%</option></select></label>
+    <button id="example" title="Pick a past event whose chain was most often borne out by what actually happened">Find a well-observed chain</button>
+    <button id="dl">Download SVG</button>
+  </div>
+
+  <div class="tabs"><button id="tChain" class="on">Chain from this event</button><button id="tTypes">All event-type links</button></div>
+  <div class="grid">
+    <div class="card"><div id="graph"><div id="msg">Loading the graph renderer…</div></div>
+      <div class="legend" id="legend"></div></div>
+    <div>
+      <div class="card ev" id="evcard"></div>
+      <div class="card" style="margin-top:12px"><h2 id="ftitle"></h2><table id="ftable"></table>
+        <p class="note" id="fnote"></p></div>
+    </div>
+  </div>
+  <div class="card" style="margin-top:12px"><h2>How the probabilities are worked out</h2><div class="note" id="method" style="font-size:13px;color:var(--ink)"></div></div>
+</div>
+
+<script>
+const D = /*__DATA__*/null;
+const M = D.meta, E = D.events, T = D.types, W = M.window;
+const N = E.id.length;
+const fmtDay = d => new Date(d * 864e5).toISOString().slice(0, 10);
+const idxOf = new Map(E.id.map((id, i) => [id, i]));
+const byType = T.map(() => []); E.type.forEach((t, i) => byType[t].push(i));
+const L = D.links, links = L.a.map((_, i) => ({a: L.a[i], b: L.b[i], n: L.n[i], kf: L.k_after[i], kb: L.k_before[i], p: L.p[i],
+  lo: L.p_lo[i], hi: L.p_hi[i], pb: L.p_before[i], base: L.base[i], lift: L.lift[i], conf: L.conf[i]}));
+const outOf = T.map(() => []); links.forEach(l => outOf[l.a].push(l));
+outOf.forEach(a => a.sort((x, y) => y.p - x.p));
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const dq = s => String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+const wrap = (s, w, maxLines) => { const out = []; let line = "";
+  for (const word of String(s).split(/\s+/)) { if ((line + " " + word).trim().length > w && line) { out.push(line); line = word; } else line = (line + " " + word).trim(); }
+  if (line) out.push(line); if (out.length > maxLines) { out.length = maxLines; out[maxLines - 1] += " …"; } return out.join("\\n"); };
+
+const STOP = new Set("the and for with that this from are was were has have had its into amid over after more than about their which while also been being will would could such gold price prices market markets investors demand higher increase increased rise rising due led leading potential ounce".split(" "));
+const tokCache = new Map();
+const toks = (i, field) => { const k = field + i; if (!tokCache.has(k)) tokCache.set(k, new Set(String(E[field][i]).toLowerCase().split(/[^a-z]+/).filter(w => w.length > 2 && !STOP.has(w)))); return tokCache.get(k); };
+const overlap = (A, B) => { if (!A.size || !B.size) return 0; let c = 0; for (const w of A) if (B.has(w)) c++; return c / Math.sqrt(A.size * B.size); };
+function laterOfType(b, d) {               // events of type b on days d+1 .. d+W
+  const arr = byType[b]; let lo = 0, hi = arr.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (E.day[arr[m]] <= d) lo = m + 1; else hi = m; }
+  const res = []; for (let k = lo; k < arr.length && E.day[arr[k]] <= d + W; k++) res.push(arr[k]); return res;
+}
+const succ = (t, minConf, branch) => outOf[t].filter(l => l.conf >= minConf).slice(0, branch);
+
+function buildChain(start, depth, branch, minConf) {
+  const nodes = [], edges = [], used = new Set([start]);
+  const root = {key: "n0", ev: start, type: E.type[start], day: E.day[start], prob: 1, observed: true, level: 0};
+  nodes.push(root);
+  const grow = (node) => {
+    if (node.level >= depth) return;
+    for (const l of succ(node.type, minConf, branch)) {
+      let ev = null;
+      if (node.day != null) {
+        const c = laterOfType(l.b, node.day).filter(i => !used.has(i));
+        if (c.length) { const eff = node.ev != null ? toks(node.ev, "effect") : new Set();
+          ev = c.reduce((best, i) => overlap(eff, toks(i, "cause")) > overlap(eff, toks(best, "cause")) ? i : best, c[0]); used.add(ev); }
+      }
+      const child = {key: "n" + nodes.length, ev, type: l.b, day: ev != null ? E.day[ev] : null, prob: node.prob * l.p, observed: ev != null, level: node.level + 1};
+      nodes.push(child); edges.push({from: node, to: child, l});
+      grow(child);
+    }
+  };
+  grow(root);
+  return {nodes, edges};
+}
+
+function chainDot(ch) {
+  const out = ['digraph G {', 'rankdir=LR; bgcolor="transparent"; nodesep=0.22; ranksep=0.7;',
+    'node [shape=ellipse, style=filled, fontname="Helvetica", fontsize=10, color="#6b5a00", fontcolor="#1d1d1b"];',
+    'edge [fontname="Helvetica", fontsize=9];'];
+  for (const n of ch.nodes) {
+    let label, attrs;
+    if (n.observed) {
+      label = wrap(E.title[n.ev], 34, 3) + "\\n" + fmtDay(n.day) + (n.level ? "   chain P=" + n.prob.toFixed(2) : "   START");
+      attrs = n.level ? 'fillcolor="#ffe45c"' : 'fillcolor="#f2b705", penwidth=2.5, fontsize=11';
+      attrs += `, id="ev${n.ev}", tooltip="${dq("Cause: " + E.cause[n.ev] + "\n\nEffect: " + E.effect[n.ev])}"`;
+    } else {
+      label = "expected: " + wrap(T[n.type].label, 30, 2) + "\\nwithin " + W + " days   chain P=" + n.prob.toFixed(2);
+      attrs = `fillcolor="#fffbe6", style="filled,dashed", id="ty${n.type}", tooltip="${dq("No event of this type occurred in the window" + (n.day == null && n.level > 1 ? " (or the step before it was not observed)" : "") + ".")}"`;
+    }
+    out.push(`${n.key} [label="${dq(label).replace(/\\\\n/g, "\\n")}", ${attrs}];`);
+  }
+  for (const e of ch.edges)
+    out.push(`${e.from.key} -> ${e.to.key} [label="P=${e.l.p.toFixed(2)}\\nbase ${e.l.base.toFixed(2)}", penwidth=${Math.min(4, 0.7 + 2 * (e.l.lift - 1)).toFixed(2)}];`);
+  out.push("}");
+  return out.join("\n");
+}
+
+function typeDot(minConf, focus) {
+  const kept = links.filter(l => l.conf >= minConf);
+  const used = new Set(); kept.forEach(l => { used.add(l.a); used.add(l.b); });
+  const out = ['digraph G {', 'rankdir=LR; bgcolor="transparent"; nodesep=0.25; ranksep=0.9;',
+    'node [shape=ellipse, style=filled, fillcolor="#ffe45c", color="#6b5a00", fontname="Helvetica", fontsize=10, fontcolor="#1d1d1b"];',
+    'edge [fontname="Helvetica", fontsize=9];'];
+  for (const t of used) out.push(`t${t} [id="ty${t}", label="${dq(wrap(T[t].label, 26, 3)).replace(/\\\\n/g, "\\n")}\\n(${T[t].n} events)"${t === focus ? ', fillcolor="#f2b705", penwidth=2.5' : ""}];`);
+  for (const l of kept) out.push(`t${l.a} -> t${l.b} [label="P=${l.p.toFixed(2)}\\nbase ${l.base.toFixed(2)}", penwidth=${Math.min(4, 0.6 + 2 * (l.lift - 1)).toFixed(2)}${l.a === focus ? ', color="#c58a00"' : ""}];`);
+  out.push("}");
+  return {dot: out.join("\n"), n: kept.length, chance: kept.reduce((s, l) => s + (1 - l.conf), 0)};
+}
+
+let viz = null, tab = "chain", cur = idxOf.get(M.start) ?? N - 1, focusType = E.type[cur];
+const opts = () => ({depth: +$("depth").value, branch: +$("branch").value, conf: +$("conf").value});
+
+function render() {
+  const o = opts();
+  let dot;
+  if (tab === "chain") {
+    const ch = buildChain(cur, o.depth, o.branch, o.conf);
+    dot = chainDot(ch);
+    const obs = ch.nodes.filter(n => n.level && n.observed).length, tot = ch.nodes.length - 1;
+    $("legend").innerHTML = `<span><span class="dotk" style="background:#f2b705"></span>start event</span>
+      <span><span class="dotk" style="background:#ffe45c"></span>an event of the expected type that did occur (${obs} of ${tot})</span>
+      <span><span class="dotk" style="background:#fffbe6;border-style:dashed"></span>expected type, none occurred${E.day[cur] + W > E.day[N - 1] ? " (or after the data ends)" : ""}</span>
+      <span>Arrow: P(next type within ${W} days | this type), with its base rate. Click a yellow event to start from it.</span>`;
+    if (!tot) $("legend").innerHTML += `<span>No type follows this one at ${Math.round(o.conf * 100)}% confidence: lower the confidence or pick another event.</span>`;
+  } else {
+    const g = typeDot(o.conf, focusType); dot = g.dot;
+    $("legend").innerHTML = `<span>${g.n} links at ≥ ${Math.round(o.conf * 100)}% confidence, out of ${M.n_tests} type pairs tested; about ${g.chance.toFixed(1)} of them are expected to be chance.</span>
+      <span>Thicker arrow = bigger lift over the base rate. Click a type to see what follows it.</span>`;
+  }
+  if (!viz) return;
+  const svg = viz.renderSVGElement(dot);
+  svg.removeAttribute("width"); svg.removeAttribute("height");
+  svg.style.width = Math.round(svg.viewBox.baseVal.width * 1.25) + "px";   // natural size; the box scrolls if wider
+  $("graph").replaceChildren(svg);
+  sidePanel();
+}
+
+function sidePanel() {
+  const i = cur, t = tab === "chain" ? E.type[i] : focusType;
+  $("evcard").innerHTML = tab === "chain" || t === E.type[i]
+    ? `<h3>${esc(E.title[i])}</h3><p><span class="pill">${fmtDay(E.day[i])}</span><span class="pill">type: ${esc(T[E.type[i]].label)}</span></p>
+       <p><b>Cause</b> ${esc(E.cause[i])}</p><p><b>Effect</b> ${esc(E.effect[i])}</p>`
+    : `<h3>Type: ${esc(T[t].label)}</h3><p>${T[t].n} events. Start event: ${esc(E.title[i])} (${fmtDay(E.day[i])}).</p>`;
+  $("ftitle").textContent = `What tends to follow “${T[t].label}” within ${W} days`;
+  const rows = outOf[t].slice().sort((x, y) => y.conf - x.conf || y.p - x.p).slice(0, 10);
+  $("ftable").innerHTML = `<tr><th>Next type</th><th class="n">P after</th><th class="n">before</th><th class="n">base</th><th class="n">conf.</th></tr>` +
+    rows.map(l => `<tr><td>${esc(T[l.b].label)}</td><td class="n" title="90% interval ${l.lo.toFixed(2)}–${l.hi.toFixed(2)}; ${l.kf} of ${l.n}">${l.p.toFixed(2)}</td>
+      <td class="n">${l.pb.toFixed(2)}</td><td class="n">${l.base.toFixed(2)}</td>
+      <td class="n" style="${l.conf >= opts().conf ? "color:var(--good);font-weight:600" : ""}">${Math.round(l.conf * 100)}%</td></tr>`).join("");
+  $("fnote").textContent = rows.length ? `P after: posterior mean of P(type within ${W} days after | this type). Hover a value for its 90% interval and counts. Green: drawn at the current confidence.`
+    : "Nothing follows this type more often than its base rate.";
+}
+
+$("sub").textContent = `${N.toLocaleString()} gold news events, ${M.first} to ${M.last}, grouped into ${T.length} event types (${M.types_mode === "bert" ? "the BERT topics" : "k-means on the event embeddings"}). ` +
+  `A link says one type is followed by another within ${W} days more often than it is preceded by it, and more often than usual, with its Bayesian probability.`;
+$("method").innerHTML = `<p>For every pair of event types A → B, over all the days an A event occurred: how often a B event came in the next ${W} days (<b>after</b>), how often one came in the ${W} days before (<b>before</b>), and how often any ${W}-day stretch of the record has a B event (<b>base</b>).</p>
+<p>P(B within ${W} days | A) gets a Beta prior centred on the base rate, worth ${M.prior} observations, so rarely seen types stay close to the base rate. It is then updated with the counts. <b>Confidence</b> is the posterior probability that the after-rate is higher than both the before-rate and the base rate. A chain multiplies its link probabilities, which assumes each step depends only on the one before it.</p>
+<p><b>Read it as</b> “B tends to come after A, more than before A or by chance”. That is necessary for A to cause B, but it does not prove it, because something else can drive both. The concrete events on a chain are the ones of the expected type whose cause text best matches the previous event's effect. Matching text alone cannot order events: on this data, effect-to-cause similarity is just as high for earlier events as for later ones, so the timing above is what carries the probability.</p>`;
+
+function search(q) {
+  const box = $("results"); q = q.trim().toLowerCase();
+  if (q.length < 3) { box.style.display = "none"; return; }
+  const hits = []; for (let i = N - 1; i >= 0 && hits.length < 40; i--) if (E.title[i].toLowerCase().includes(q) || E.effect[i].toLowerCase().includes(q)) hits.push(i);
+  box.innerHTML = hits.length ? hits.map(i => `<div data-i="${i}">${esc(E.title[i])}<br><small>${fmtDay(E.day[i])} · ${esc(T[E.type[i]].label)}</small></div>`).join("") : "<div>No match</div>";
+  box.style.display = "block";
+}
+$("q").addEventListener("input", e => search(e.target.value));
+$("results").addEventListener("click", e => { const d = e.target.closest("[data-i]"); if (!d) return;
+  cur = +d.dataset.i; focusType = E.type[cur]; $("results").style.display = "none"; tab = "chain"; setTab(); render(); });
+document.addEventListener("click", e => { if (!e.target.closest(".search")) $("results").style.display = "none"; });
+["depth", "branch", "conf"].forEach(id => $(id).addEventListener("change", render));
+$("conf").value = String(M.min_conf);
+function setTab() { $("tChain").classList.toggle("on", tab === "chain"); $("tTypes").classList.toggle("on", tab === "types"); }
+$("tChain").onclick = () => { tab = "chain"; setTab(); render(); };
+$("tTypes").onclick = () => { tab = "types"; focusType = E.type[cur]; setTab(); render(); };
+$("graph").addEventListener("click", e => {
+  const g = e.target.closest("g.node"); if (!g) return;
+  if (g.id.startsWith("ev")) { cur = +g.id.slice(2); focusType = E.type[cur]; render(); }
+  else if (g.id.startsWith("ty")) { focusType = +g.id.slice(2); if (tab === "types") render(); else sidePanel(); }
+});
+$("example").onclick = () => {
+  const o = opts(); let best = cur, bestScore = -1;
+  for (let i = 0; i < N; i += 3) { if (E.day[i] + o.depth * W > E.day[N - 1]) continue;
+    const ch = buildChain(i, o.depth, o.branch, o.conf), k = ch.nodes.length - 1;
+    if (k < o.depth) continue;
+    const s = ch.nodes.filter(n => n.level && n.observed).length / k + 0.02 * k;
+    if (s > bestScore) { bestScore = s; best = i; } }
+  cur = best; focusType = E.type[cur]; tab = "chain"; setTab(); render();
+};
+$("dl").onclick = () => { const svg = $("graph").querySelector("svg"); if (!svg) return;
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([svg.outerHTML], {type: "image/svg+xml"}));
+  a.download = (tab === "chain" ? "chain_" + E.id[cur] : "event_types") + ".svg"; a.click(); };
+
+render();
+if (window.Viz) Viz.instance().then(v => { viz = v; render(); });
+else $("msg").textContent = "The graph renderer could not load (it comes from cdn.jsdelivr.net). Check the internet connection and reload.";
+</script>
+</body>
+</html>
