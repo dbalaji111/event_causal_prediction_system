@@ -45,6 +45,45 @@ deploys private repos) or check that your data licence allows it.
 | `MAX_CONCURRENT_ANALYSES` | 2 | analyses run at the same time; extra requests wait up to 30 s |
 | `TORCH_THREADS` | 2 | CPU threads for the embedding model |
 
+## AI synthesis on your own machine (the MSI)
+
+The "Generate AI synthesis" panel is written by an LLM on your own computer. The page sends the analysis numbers, the
+server writes the prompt (`synthesis.py`), and the note streams back as it is written. Visitors cannot send their own
+prompts, each visitor gets 3 notes a minute, and the machine writes one note at a time.
+
+**Worker mode (recommended).** The MSI runs `synth_worker.py`, which connects *out* to the server, so there is no port to
+open and no tunnel, and it works on any Wi-Fi. If the MSI sleeps or loses the network, the panel says it is offline and
+the worker reconnects by itself.
+
+1. Make a token, once: `python -c "import secrets; print(secrets.token_urlsafe(32))"`
+2. Railway → Variables: `SYNTH_WORKER_TOKEN=<token>` (the service redeploys).
+3. On the MSI: install [Ollama](https://ollama.com), then `ollama pull qwen2.5:7b-instruct` (or the model you use).
+4. Copy `deploy/synth_worker.py`, `deploy/llm_stream.py` and `deploy/start_synth_worker.bat` into one folder on the MSI.
+   Python 3.8+ is the only requirement.
+5. Windows: run `setx SYNTH_WORKER_TOKEN "<token>"` once in a command prompt, open a new one, then double-click
+   `start_synth_worker.bat`. It checks the setup, then runs and restarts itself if it stops.
+   macOS/Linux: `SYNTH_WORKER_TOKEN=<token> python3 synth_worker.py --server https://terminal.brahmanda.com.au --model qwen2.5:7b-instruct`
+
+`python synth_worker.py --check` tests Ollama and the server login and says what to fix. To keep the model in memory
+between notes (no one-minute load the first time), set `OLLAMA_KEEP_ALIVE=24h` on the MSI. Set Windows power options so
+the MSI does not sleep while it is plugged in.
+
+**Direct mode.** If the MSI already has an address the server can reach (a Cloudflare Tunnel or Tailscale Funnel), set
+`SYNTH_URL` instead and the server calls it itself. Never expose Ollama to the internet without a token in front of it.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SYNTH_WORKER_TOKEN` | – | turns on worker mode; the MSI uses the same value |
+| `SYNTH_URL` | – | direct mode: base URL of the LLM server |
+| `SYNTH_API` | `ollama` | direct mode: `ollama`, or `openai` for LM Studio, llama.cpp, vLLM |
+| `SYNTH_MODEL` | `qwen2.5:7b-instruct` | direct mode: the model name |
+| `SYNTH_TOKEN` | – | direct mode: sent as `Authorization: Bearer` |
+| `SYNTH_TIMEOUT` | 180 | seconds to wait for the first words (model loading) |
+| `SYNTH_MAX_TOKENS` | 700 | length limit of a note |
+| `SYNTH_PER_MINUTE` | 3 | notes per visitor per minute |
+
+`/api/health` and `/api/synthesis/status` show whether the MSI is online and which model it runs.
+
 ## API
 
 `POST /api/analyze` with `{"headline": "...", "date": "YYYY-MM-DD"}`; `date` is optional and defaults to today.

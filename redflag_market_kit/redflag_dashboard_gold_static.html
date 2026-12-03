@@ -70,6 +70,8 @@ input,select,textarea{font-family:var(--mono);color:var(--text)}
 .live{display:flex;align-items:center;gap:6px;font-family:var(--mono);font-size:10px;color:var(--muted);letter-spacing:.1em}
 .live i{width:7px;height:7px;border-radius:50%;background:var(--up);box-shadow:0 0 8px var(--up);animation:pulse 2.2s infinite}
 .live.sim i{background:var(--warn);box-shadow:0 0 8px var(--warn)}
+#toast{position:fixed;left:50%;bottom:18px;transform:translate(-50%,140%);max-width:min(560px,calc(100vw - 32px));background:var(--panel-2);color:var(--text);border:1px solid var(--warn);border-radius:8px;padding:10px 14px;font:12.5px/1.4 var(--sans);z-index:9999;opacity:0;transition:transform .25s,opacity .25s;pointer-events:none}
+#toast.show{opacity:1;transform:translate(-50%,0)}#toast.ok{border-color:var(--up)}
 @keyframes pulse{50%{opacity:.35}}
 
 /* ═══ CALIBRATION BANNER ═══════════════════════════════════════════════ */
@@ -496,12 +498,10 @@ table.tbl{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:
 </div>
 
 <!-- ═══ AI ANALYST SYNTHESIS ═══
-     Uses the `sample` runtime capability (claude.use("sample")) to have Claude itself
-     write a real narrative over this event's actual retrieved numbers - base event,
-     analogues, 15d outcome distribution, forecast cone, decision score. Not a template
-     (that's "Generate analyst report" above) - an actual model call, grounded strictly
-     in the real numbers already computed for the selected event. Only resolves on
-     claude.ai (the published Artifact); the standalone HTML file explains why not. -->
+     A real model writes a narrative over this event's retrieved numbers - base event, analogues, 15d outcome
+     distribution, forecast cone, decision score. Not a template (that's "Generate analyst report" above).
+     Served by the terminal: the LLM on your own machine (deploy/synthesis.py + synth_worker.py on the MSI),
+     streamed in as it is written. Opened as a Claude Artifact: Claude, via the `sample` capability. -->
 <div class="curve-section" id="aiSection">
   <div class="curve-header">
     <div>
@@ -512,7 +512,7 @@ table.tbl{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:
   </div>
   <div class="curve-panel">
     <div class="doc-body" id="aiBody" style="padding:8px 10px;min-height:60px;font-size:13.5px">
-      <div class="empty" id="aiEmpty">This calls Claude itself to read the real event, analogue, outcome-distribution and forecast numbers above and write a plain-English analyst note — base event → analogues → forecast → decision — grounded strictly in those numbers, not a canned template. It only works when this page is opened as a Claude Artifact on claude.ai.</div>
+      <div class="empty" id="aiEmpty">An AI reads the event, analogue, outcome-distribution and forecast numbers above and writes a plain-English analyst note — base event → analogues → forecast → decision — using only those numbers. On the live terminal it runs on your own machine (the MSI); opened as a Claude Artifact, Claude writes it.</div>
     </div>
   </div>
 </div>
@@ -711,6 +711,47 @@ let DATA = null;
 let LIVE = null;   // the server's /api/health answer when this page is served by deploy/server.py, else null
 const escapeHtml = t => String(t).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
+/* ── robustness: timeouts, retries, visible errors, and a page that keeps working when one part fails ── */
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function fetchT(url, opts = {}, ms = 20000){
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(new DOMException("timed out", "TimeoutError")), ms);
+  if(opts.signal) opts.signal.addEventListener("abort", () => c.abort(opts.signal.reason), {once:true});
+  return fetch(url, {...opts, signal:c.signal}).finally(() => clearTimeout(t));
+}
+async function getJSON(url, {timeout = 20000, retries = 0} = {}){
+  let last;
+  for(let i = 0; i <= retries; i++){
+    try{
+      const r = await fetchT(url, {cache:"no-cache"}, timeout);
+      if(!r.ok) throw new Error(`${url} answered HTTP ${r.status}`);
+      return await r.json();
+    }catch(e){ last = e; if(i < retries) await sleep(800 * 2 ** i); }
+  }
+  throw last;
+}
+const errText = e => e && e.name === "TimeoutError" ? "the server took too long to answer" : (e && e.message) || String(e);
+let _toastT = null;
+function toast(msg, kind = "warn"){
+  let el = $("toast");
+  if(!el){ el = document.createElement("div"); el.id = "toast"; el.setAttribute("role", "status"); document.body.appendChild(el); }
+  el.textContent = msg; el.className = "show " + kind;
+  clearTimeout(_toastT); _toastT = setTimeout(() => el.className = "", 6000);
+}
+function safely(label, fn){
+  try{ return fn(); }catch(e){ console.error(label, e); toast(`${label} could not be drawn: ${e.message}`); }
+}
+window.addEventListener("error", e => { if(e.message) toast("Something went wrong: " + e.message); });
+window.addEventListener("unhandledrejection", e => toast("Something went wrong: " + errText(e.reason)));
+if(typeof Plotly === "undefined"){   // the chart library comes from a CDN: without it, show a note and keep the rest working
+  window.Plotly = {
+    newPlot(id){ const el = typeof id === "string" ? $(id) : id;
+      if(el) el.innerHTML = '<div class="empty">Charts are unavailable: the chart library could not load. Check the connection and reload.</div>';
+      return Promise.resolve(); },
+    react(id){ return this.newPlot(id); }, purge(){}, restyle(){}, relayout(){}, Plots:{resize(){}},
+  };
+}
+
 const PLOT_BASE = {
   paper_bgcolor:"rgba(0,0,0,0)", plot_bgcolor:"rgba(0,0,0,0)",
   font:{family:"IBM Plex Mono, monospace", size:10, color:"#68788C"},
@@ -756,13 +797,12 @@ async function boot(){
   $("liveBadge").classList.remove("sim");
   $("liveLbl").textContent = "LOADING…";
   try{
-    const r = await fetch("static_snapshot.json");
-    DATA = await r.json();
+    DATA = await getJSON("static_snapshot.json", {timeout:30000, retries:2});
     try{
-      const h = await fetch("api/health");
-      const j = h.ok ? await h.json() : null;
+      const j = await getJSON("api/health", {timeout:8000});
       if(j && j.status === "ok") LIVE = j;
     }catch(e){ LIVE = null; }
+    if(LIVE) startHealthLoop();
     $("liveLbl").textContent = LIVE ? "LIVE" : "STATIC SNAPSHOT";
     if(LIVE) $("inp").placeholder = "Paste any gold headline to analyse it live, or select an event from the feed…";
     const illustrative = (LIVE ? LIVE.price_source : (DATA.meta||{}).price_source) !== "real";
@@ -779,13 +819,34 @@ async function boot(){
   }catch(e){
     $("liveBadge").classList.add("sim");
     $("liveLbl").textContent = "SNAPSHOT LOAD FAILED";
-    $("feedList").innerHTML = `<div class="empty">Could not load static_snapshot.json: ${e.message}<br>Open this page from the same folder the file was published in.</div>`;
+    $("feedList").innerHTML = `<div class="empty">Could not load static_snapshot.json: ${escapeHtml(errText(e))}<br>`
+      + `Open this page from the same folder the file was published in.<br><br><button class="btn" onclick="location.reload()">Try again</button></div>`;
     return;
   }
-  loadFeed(); loadOVX();
-  eqRunLocal(15, "2024-09-01", "2026-05-31", 0.5, 0.25, 5);
+  safely("The event feed", loadFeed); safely("The volatility panel", loadOVX);
+  safely("The backtest", () => eqRunLocal(15, "2024-09-01", "2026-05-31", 0.5, 0.25, 5));
   loadEmbeddingMap();
   ensureSample();
+}
+
+/* The server is checked every 30 s (and when the tab comes back into view): the badge shows when it drops,
+   it reconnects by itself, and the AI panel follows whether the MSI is online. */
+let HEALTH_FAILS = 0, HEALTH_TIMER = null;
+async function healthTick(){
+  if(document.hidden) return;
+  try{
+    const j = await getJSON("api/health", {timeout:8000});
+    if(j && j.status === "ok"){ LIVE = j; if(HEALTH_FAILS >= 2) toast("Reconnected to the server.", "ok"); HEALTH_FAILS = 0; }
+  }catch(e){ HEALTH_FAILS++; if(HEALTH_FAILS === 2) toast("Lost the connection to the server. Retrying…"); }
+  $("liveBadge").classList.toggle("sim", HEALTH_FAILS >= 2);
+  $("liveLbl").textContent = HEALTH_FAILS >= 2 ? "RECONNECTING…" : "LIVE";
+  updateAiStatus();
+}
+function startHealthLoop(){
+  if(HEALTH_TIMER) return;
+  HEALTH_TIMER = setInterval(healthTick, 30000);
+  document.addEventListener("visibilitychange", () => { if(!document.hidden) healthTick(); });
+  window.addEventListener("online", healthTick);
 }
 function useSample(btn){ $("inp").value = btn.textContent; S.eventIdx = null;
   document.querySelectorAll(".ev.sel").forEach(e=>e.classList.remove("sel")); analyze(); renderEmbeddingMap(); }
@@ -817,12 +878,22 @@ function selectEvent(i){
    Free text: analysed by the server when the page is served live (deploy/server.py), otherwise the
    mockAnalyze() heuristic (no embedding model in a static page). */
 async function liveAnalyze(text){
-  const r = await fetch("api/analyze", {method:"POST", headers:{"Content-Type":"application/json"},
-                                         body: JSON.stringify({headline: text})});
-  const j = await r.json().catch(() => ({}));
-  if(r.ok) return j;
-  const detail = Array.isArray(j.detail) ? "Headlines need 10 to 1,000 characters." : (j.detail || `Server error ${r.status}.`);
-  throw new Error(detail);
+  for(let attempt = 0; ; attempt++){
+    let r;
+    try{
+      r = await fetchT("api/analyze", {method:"POST", headers:{"Content-Type":"application/json"},
+                                       body: JSON.stringify({headline: text})}, 90000);
+    }catch(e){
+      if(e.name !== "TimeoutError" && attempt < 1){ await sleep(1500); continue; }
+      throw new Error(e.name === "TimeoutError" ? "The server took more than 90 seconds to analyse this headline. Try again."
+                                                : "Could not reach the server. Check the connection and try again.");
+    }
+    const j = await r.json().catch(() => ({}));
+    if(r.ok) return j;
+    if(r.status === 503 && attempt < 1){ await sleep(3000); continue; }
+    throw new Error(Array.isArray(j.detail) ? "Headlines need 10 to 1,000 characters."
+                    : (j.detail || (r.status === 429 ? "Too many analyses: wait a minute and try again." : `Server error ${r.status}.`)));
+  }
 }
 
 async function analyze(){
@@ -843,7 +914,7 @@ async function analyze(){
       if(req !== S.req) return;
       setStage(0); setVerdict(null,"ERROR");
       $("anaTag").textContent = "";
-      $("anaList").innerHTML = `<div class="empty">${escapeHtml(err.message)}</div>`;
+      $("anaList").innerHTML = `<div class="empty">${escapeHtml(err.message)}<br><br><button class="btn" onclick="analyze()">Try again</button></div>`;
       return;
     }
     if(req !== S.req) return;
@@ -856,13 +927,14 @@ async function analyze(){
   S.result = d;
   S.nAnalyzed++; if((d.red_flag_score||0)>=70) S.nCrit++;
   $("tapeTotal").textContent = S.nAnalyzed; $("tapeCrit").textContent = S.nCrit;
-  setStage(1); renderAnalogues(d);
-  drawForecastCone(d);
+  setStage(1); safely("The analogue panels", () => renderAnalogues(d));
+  safely("The forecast cone", () => drawForecastCone(d));
+  showAiFor(d);
   $("runBtn").disabled = false;
   $("anaTag").textContent = `${(d.similar_events||[]).length} retrieved · ${d.event_type||"?"}`
     + (d._live ? ` · analysed live in ${(d._live.elapsed_ms/1000).toFixed(1)}s`
                  + (d._live.price_context ? "" : " · no price data for this date") : "");
-  if(d._live) renderEmbeddingMap();
+  if(d._live) safely("The embedding map", renderEmbeddingMap);
 }
 
 function resultFromEvent(e){
@@ -917,10 +989,10 @@ function renderAnalogues(d){
       </div>`;
     }).join("");
   const all = (d.similar_events||[]).filter(e => e.r7!=null && e.r15!=null);
-  renderBehavioural(all);
-  drawPrecedentFan(all, d);
-  drawSankey(d);
-  drawRidgeline(d);
+  safely("The behaviour strip", () => renderBehavioural(all));
+  safely("The precedent fan", () => drawPrecedentFan(all, d));
+  safely("The outcome flow", () => drawSankey(d));
+  safely("The ridgeline", () => drawRidgeline(d));
   refreshAiButton();
 }
 
@@ -1145,21 +1217,54 @@ function drawKDE(d){
   $("kP5").textContent=f(p5); $("kMed").textContent=f(med); $("kP95").textContent=f(p95);
 }
 
-/* ── AI Analyst Synthesis — a real Claude call (the `sample` runtime capability),
-   not a template. Only resolves inside the published Claude Artifact; the standalone
-   HTML file has no window.claude, so this degrades to an explanatory message. ── */
+/* ── AI Analyst Synthesis ──
+   1. Opened as a Claude Artifact: Claude writes it (the `sample` capability).
+   2. Served by the terminal with SYNTH_* set: the LLM on your own machine writes it (POST api/synthesis, streamed).
+      The page sends the numbers, not a prompt; the server writes the prompt (deploy/synthesis.py).
+   Notes are kept per event for this visit, so switching back shows the note again without re-generating. ── */
 let AI_SAMPLE = null;
+let AI_RUN = null;               // {ctrl, stoppable} while a note is being written
+const AI_CACHE = new Map();
+const aiKey = d => d ? `${d.headline}|${d.red_flag_score}` : "";
+const shortText = (t, n = 70) => (t || "").length > n ? t.slice(0, n) + "…" : (t || "");
+const mdSafe = t => (typeof marked !== "undefined") ? marked.parse(escapeHtml(t)) : escapeHtml(t).replace(/\n/g, "<br>");
+const serverAi = () => (LIVE && LIVE.synthesis && LIVE.synthesis.enabled) ? LIVE.synthesis : null;
+
 async function ensureSample(){
   if(AI_SAMPLE === null){
-    AI_SAMPLE = (typeof claude!=="undefined" && claude.use) ? (await claude.use("sample")) || false : false;
+    try{ AI_SAMPLE = (typeof claude !== "undefined" && claude.use) ? (await claude.use("sample")) || false : false; }
+    catch(e){ AI_SAMPLE = false; }
   }
-  if(!AI_SAMPLE) $("aiMeta").textContent = LIVE ? "Not enabled on this server yet."
-    : "Not available in this view — open this page as a Claude Artifact on claude.ai to use it.";
-  refreshAiButton();
+  updateAiStatus();
   return AI_SAMPLE;
 }
+function updateAiStatus(){
+  if(AI_RUN || !$("aiMeta")) return;
+  const st = serverAi();
+  let txt, col = "";
+  if(AI_SAMPLE) txt = "Claude writes the note.";
+  else if(st && st.online){ txt = `AI on your MSI is online${st.model ? " · " + st.model : ""}${st.busy ? " · writing another note" : ""}.`; col = "var(--up)"; }
+  else if(st){ txt = `AI on your MSI looks offline${st.detail ? " (" + st.detail + ")" : ""}. You can still try, or use “Generate analyst report” above for a template note.`; col = "var(--warn)"; }
+  else if(LIVE) txt = "AI synthesis is not set up on this server yet (see deploy/synthesis.py).";
+  else txt = "Not available in this view: open the live terminal, or this page as a Claude Artifact.";
+  const cached = S.result && AI_CACHE.get(aiKey(S.result));
+  if(cached){ txt = cached.meta; col = ""; }
+  else if(!S.result) txt = "Analyse an event above, then generate a narrative note. " + txt;
+  $("aiMeta").textContent = txt; $("aiMeta").style.color = col;
+  refreshAiButton();
+}
 function refreshAiButton(){
-  $("aiGenBtn").disabled = !AI_SAMPLE || !S.result;
+  const btn = $("aiGenBtn");
+  if(AI_RUN){ btn.disabled = !AI_RUN.stoppable; btn.textContent = AI_RUN.stoppable ? "■ Stop" : "Generating…"; return; }
+  btn.textContent = AI_CACHE.has(aiKey(S.result)) ? "↻ Write it again" : "✦ Generate AI synthesis";
+  btn.disabled = !S.result || !(AI_SAMPLE || serverAi());
+}
+function showAiFor(d){
+  if(AI_RUN && AI_RUN.stoppable) AI_RUN.ctrl.abort();
+  const c = AI_CACHE.get(aiKey(d));
+  $("aiBody").innerHTML = c ? c.html
+    : `<div class="empty">Click “Generate AI synthesis” for a narrative note on this event, written from the numbers above.</div>`;
+  updateAiStatus();
 }
 function buildAnalystPrompt(d){
   const evs = (d.similar_events||[]).slice(0,40);
@@ -1194,31 +1299,110 @@ function buildAnalystPrompt(d){
     + `at each horizon and how that range changes over time, and what that implies for how a trader should act — `
     + `grounded strictly in the numbers above.`;
 }
-async function generateAISynthesis(){
-  const sample = await ensureSample();
-  if(!sample || !S.result) return;
-  const btn = $("aiGenBtn");
-  btn.disabled = true; btn.textContent = "Generating…";
-  const empty = $("aiEmpty"); if(empty) empty.remove();
-  $("aiBody").innerHTML = "";
-  const target = document.createElement("div");
-  $("aiBody").appendChild(target);
+function buildSynthFacts(d){
+  const evs = (d.similar_events || []).slice(0, 40);
+  const types = {};
+  evs.forEach(e => { const t = String(e.event_type || "Other").slice(0, 60); types[t] = (types[t] || 0) + 1; });
+  const outcomes = {};
+  OUTCOME_BUCKETS.forEach(b => outcomes[b.name] = 0);
+  evs.forEach(e => { if(e.r15 == null) return; const b = OUTCOME_BUCKETS.find(b => b.test(e.r15)); if(b) outcomes[b.name]++; });
+  const cone = {};
+  for(const h of ["7", "15", "30"]){
+    const c = (d.forecast_cone || {})[h];
+    if(c && [c.median, c.p5, c.p95].every(v => v != null && isFinite(v)))
+      cone[h] = {median:+c.median, p5:+c.p5, p95:+c.p95, bimodal:!!c.is_bimodal, approx:!!c._approx};
+  }
+  const b = S.behavioural, unit = v => Math.max(0, Math.min(1, +v || 0)), cut = (v, n) => v ? String(v).slice(0, n) : null;
+  return {
+    headline: String(d.headline || "").slice(0, 1000), event_type: cut(d.event_type, 80), severity: cut(d.severity_label, 40),
+    n_analogues: evs.length, analogue_types: Object.fromEntries(Object.entries(types).slice(0, 20)), outcome_counts: outcomes,
+    behaviour: b ? {mode: String(b.mode).slice(0, 40), over: unit(b.over), under: unit(b.under), agree: unit(b.agree)} : null,
+    cone, score: d.red_flag_score == null ? null : Math.max(0, Math.min(100, +d.red_flag_score)),
+    label: cut(d.red_flag_label, 40), recommendation: cut(d.recommendation, 400),
+  };
+}
+
+/* Reads the server's event stream: meta, text pieces, then done or error. Keep-alive lines arrive every 2 s;
+   if nothing at all arrives for 4 minutes the request is given up. */
+async function streamServerNote(facts, ctrl, onText, onMeta){
+  const r = await fetch("api/synthesis", {method:"POST", headers:{"Content-Type":"application/json"},
+                                          body: JSON.stringify(facts), signal: ctrl.signal});
+  if(!r.ok){
+    const j = await r.json().catch(() => ({}));
+    throw new Error(Array.isArray(j.detail) ? "The AI service did not accept this analysis's values."
+                    : (j.detail || `Server error ${r.status}.`));
+  }
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = "", text = "", model = null, idle = null;
+  const poke = () => { clearTimeout(idle); idle = setTimeout(() => ctrl.abort(new DOMException("timed out", "TimeoutError")), 240000); };
+  poke();
   try{
-    const prompt = buildAnalystPrompt(S.result);
-    const res = await sample(prompt, {
-      onText: ({text}) => { target.innerHTML = (typeof marked!=="undefined") ? marked.parse(text) : text; },
-    });
-    target.innerHTML = (typeof marked!=="undefined") ? marked.parse(res.text) : res.text;
-    $("aiMeta").textContent = `Generated for: "${(S.result.headline||"").slice(0,70)}${(S.result.headline||"").length>70?"…":""}"`
-      + (res.truncated ? " (truncated)" : "");
+    for(;;){
+      const {value, done} = await reader.read();
+      if(done) break;
+      poke();
+      buf += dec.decode(value, {stream:true});
+      let k;
+      while((k = buf.indexOf("\n\n")) >= 0){
+        const block = buf.slice(0, k); buf = buf.slice(k + 2);
+        const line = block.split("\n").find(l => l.startsWith("data:"));
+        if(!line) continue;                       // keep-alive
+        const ev = JSON.parse(line.slice(5));
+        if(ev.type === "meta"){ model = ev.model; onMeta(ev); }
+        else if(ev.type === "text"){ text += ev.text; onText(text); }
+        else if(ev.type === "error"){ const e = new Error(ev.message); e.code = ev.code; e.partial = text; throw e; }
+        else if(ev.type === "done") return {text, model, elapsed_ms: ev.elapsed_ms};
+      }
+    }
+  }finally{ clearTimeout(idle); reader.cancel().catch(() => {}); }
+  const e = new Error("The connection closed before the note was finished."); e.partial = text; throw e;
+}
+
+async function generateAISynthesis(){
+  if(AI_RUN){ if(AI_RUN.stoppable) AI_RUN.ctrl.abort(); return; }
+  const d = S.result;
+  if(!d) return;
+  const sample = await ensureSample();
+  if(!sample && !serverAi()) return;
+  const target = document.createElement("div");
+  $("aiBody").replaceChildren(target);
+  const show = t => { target.innerHTML = mdSafe(t); };
+  const meta = $("aiMeta");
+  const t0 = performance.now();
+  AI_RUN = {ctrl: new AbortController(), stoppable: !sample};
+  refreshAiButton();
+  meta.style.color = ""; meta.textContent = "Starting…";
+  try{
+    let res;
+    if(sample){
+      res = await sample(buildAnalystPrompt(d), {onText: ({text}) => show(text)});
+      res.model = "Claude";
+    }else{
+      res = await streamServerNote(buildSynthFacts(d), AI_RUN.ctrl, show, ev => {
+        meta.textContent = `Writing on your MSI${ev.model ? " · " + ev.model : ""}… The first note after a pause can take a minute while the model loads.`;
+      });
+    }
+    show(res.text);
+    const secs = res.elapsed_ms ? res.elapsed_ms / 1000 : (performance.now() - t0) / 1000;
+    const m = `Generated for “${shortText(d.headline)}” · ${res.model || "AI"} · ${secs.toFixed(1)} s${res.truncated ? " (truncated)" : ""}`;
+    AI_CACHE.set(aiKey(d), {html: target.innerHTML, meta: m});
+    if(target.isConnected){ meta.textContent = m; }
   }catch(e){
-    const msg = e && e.code==="not_granted" ? "You declined Claude access for this page — nothing was generated."
-      : e && e.code==="rate_limited" ? "Rate limited — try again in a moment."
-      : "Couldn't generate a synthesis right now.";
-    target.innerHTML = `<span style="color:var(--down)">${msg}</span>`;
+    if(!target.isConnected) return;               // the user moved to another event; that view is already shown
+    const stopped = e.name === "AbortError";
+    const msg = stopped ? "Stopped."
+      : e.code === "not_granted" ? "You declined Claude access for this page, so nothing was generated."
+      : e.code === "rate_limited" ? "Rate limited: try again in a moment."
+      : e.name === "TimeoutError" ? "The AI stopped responding."
+      : e.name === "TypeError" ? "Could not reach the server. Check the connection."
+      : (e.message || "Couldn't generate a synthesis right now.");
+    if(e.partial) show(e.partial);
+    target.insertAdjacentHTML("beforeend", `<p style="color:var(--down);margin-top:8px">${escapeHtml(msg)}`
+      + (stopped ? "" : ` <button class="btn" style="margin-left:6px" onclick="generateAISynthesis()">Try again</button>`) + `</p>`);
+    meta.textContent = e.code === "offline" ? "AI on your MSI is offline: start synth_worker.py there." : "";
   }finally{
-    btn.disabled = false; btn.textContent = "✦ Generate AI synthesis";
-    refreshAiButton();
+    AI_RUN = null;
+    if(target.isConnected) refreshAiButton(); else updateAiStatus();
   }
 }
 
@@ -1463,8 +1647,7 @@ const TOPIC_COLORS = ["#E29A3C","#5B8DB8","#4CAF7D","#D95757","#9B7FD4","#E2B23C
 
 async function loadEmbeddingMap(){
   try{
-    const r = await fetch("embeddings_viz.json");
-    MAPD = await r.json();
+    MAPD = await getJSON("embeddings_viz.json", {timeout:30000, retries:1});
     MAPD.points.forEach(p => mapIndex.set(p.event_id, p));
     const m = MAPD.meta;
     const nTopics = new Set(MAPD.points.map(p=>p.topic)).size;
@@ -1473,7 +1656,7 @@ async function loadEmbeddingMap(){
     renderEmbeddingMap();
   }catch(e){
     $("mapMeta").textContent = "Could not load embeddings_viz.json.";
-    $("mapChart").innerHTML = `<div class="empty">Could not load embeddings_viz.json: ${e.message}<br>Open this page from the same folder the file was published in.</div>`;
+    $("mapChart").innerHTML = `<div class="empty">Could not load embeddings_viz.json: ${escapeHtml(errText(e))}<br>Open this page from the same folder the file was published in.</div>`;
   }
 }
 

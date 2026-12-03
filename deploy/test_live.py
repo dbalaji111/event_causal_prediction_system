@@ -93,7 +93,7 @@ def test_series_ingest_and_dynamic_kde(client):
     cutoff = pd.Timestamp("2020-03-02") - pd.Timedelta(days=brent["live"]["maturity_days"])
     assert all(pd.Timestamp(a["date"]) < cutoff for a in brent["analogues"])
     d = brent["densities"]["20"]
-    assert len(d["x"]) == len(d["y"]) > 100 and abs(np.trapz(d["y"], d["x"]) - 1) < 0.1
+    assert len(d["x"]) == len(d["y"]) > 100 and abs((getattr(np, "trapezoid", None) or np.trapz)(d["y"], d["x"]) - 1) < 0.1
     assert client.post("/api/live/analyze", json={**req, "series": "NOPE"}, headers=AUTH).status_code == 404
     assert client.post("/api/live/analyze", json={**req, "horizons": [0]}, headers=AUTH).status_code == 422
 
