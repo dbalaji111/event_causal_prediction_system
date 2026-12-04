@@ -297,6 +297,52 @@ table.tbl{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:
   .params{grid-template-columns:1fr 1fr}
   .rail .lbl{display:none}
 }
+/* ── chat ── */
+.chat-fab{position:fixed;right:18px;bottom:18px;z-index:900;background:var(--crude);color:#14100a;border:0;border-radius:24px;
+  padding:11px 18px;font:600 13px var(--sans);cursor:pointer;box-shadow:0 6px 20px #0008}
+.chat-fab:hover{filter:brightness(1.08)}
+.chat-panel{position:fixed;top:0;right:0;z-index:950;height:100vh;height:100dvh;width:min(460px,100vw);background:var(--panel);
+  border-left:1px solid var(--line-2);display:flex;flex-direction:column;transform:translateX(105%);transition:transform .22s;
+  box-shadow:-12px 0 32px #0007;font-family:var(--sans)}
+.chat-panel.open{transform:none}
+.chat-head{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding:14px 14px 10px;border-bottom:1px solid var(--line)}
+.chat-title{font-weight:600;font-size:14px;color:var(--text)}
+.chat-status{font:11px var(--mono);color:var(--muted);margin-top:3px}
+.chat-icon{background:none;border:1px solid var(--line-2);color:var(--muted);border-radius:6px;width:30px;height:30px;cursor:pointer;font-size:14px}
+.chat-icon:hover{color:var(--text);border-color:var(--crude)}
+.chat-ctx{padding:8px 14px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--line);line-height:1.45}
+.chat-ctx b{color:var(--text);font-weight:500}
+.chat-link{background:none;border:0;color:var(--steel);cursor:pointer;font:inherit;padding:0;text-decoration:underline}
+.chat-json{max-height:38vh;overflow:auto;padding:8px 14px;border-bottom:1px solid var(--line);font:11.5px/1.55 var(--mono);color:var(--text);background:var(--ink)}
+.chat-json details{margin-left:12px}.chat-json summary{cursor:pointer;color:var(--muted)}
+.chat-json .row{margin-left:12px;white-space:nowrap}
+.chat-json .k{background:none;border:0;color:var(--crude);cursor:pointer;font:inherit;padding:0}
+.chat-json .k:hover{text-decoration:underline}
+.chat-json .v{color:var(--text)}.chat-json .v.n{color:var(--steel)}.chat-json .v.s{color:#c9d6a3}
+.chat-log{flex:1;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.chat-msg{max-width:92%;padding:9px 12px;border-radius:10px;font-size:13px;line-height:1.5;color:var(--text);overflow-wrap:anywhere}
+.chat-msg p{margin:0 0 6px}.chat-msg p:last-child{margin:0}.chat-msg ul,.chat-msg ol{margin:4px 0 6px 18px}
+.chat-msg code{font:12px var(--mono);background:var(--ink);padding:0 3px;border-radius:3px}
+.chat-msg.user{align-self:flex-end;background:var(--steel-dim);border:1px solid #5B8DB844}
+.chat-msg.bot{align-self:flex-start;background:var(--panel-2);border:1px solid var(--line)}
+.chat-msg .meta{font:10.5px var(--mono);color:var(--muted);margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.chat-msg .fb{background:none;border:1px solid var(--line-2);border-radius:5px;color:var(--muted);cursor:pointer;font-size:12px;padding:1px 7px}
+.chat-msg .fb:hover{color:var(--text);border-color:var(--crude)}.chat-msg .fb.on{color:var(--crude);border-color:var(--crude)}
+.chat-msg .err{color:var(--down)}
+.chat-msg textarea{width:100%;min-height:110px;margin-top:6px;background:var(--ink);color:var(--text);border:1px solid var(--line-2);border-radius:6px;padding:7px;font:12.5px/1.45 var(--sans)}
+.chat-note{align-self:center;font:11px var(--mono);color:var(--muted);text-align:center;max-width:95%}
+.chat-sugs{display:flex;flex-wrap:wrap;gap:6px;padding:0 14px 8px}
+.chat-sugs button{background:var(--panel-2);border:1px solid var(--line-2);color:var(--text);border-radius:14px;padding:5px 10px;font-size:11.5px;cursor:pointer}
+.chat-sugs button:hover{border-color:var(--crude)}
+.chat-input{display:flex;gap:8px;padding:10px 14px;border-top:1px solid var(--line)}
+.chat-input textarea{flex:1;resize:none;background:var(--ink);color:var(--text);border:1px solid var(--line-2);border-radius:8px;padding:8px;font:13px/1.4 var(--sans);min-height:44px;max-height:140px}
+.chat-input textarea:focus{outline:none;border-color:var(--crude)}
+.chat-foot{padding:0 14px 10px;font-size:10.5px;color:var(--muted)}
+@media (max-width:600px){.chat-fab{right:12px;bottom:12px}}
+/* phones: grid columns may shrink below their content's natural width (wide rows scroll inside their panel instead
+   of pushing the whole page sideways) */
+.grid>*,.curve-grid>*,.strat-grid>*,.flowgrid>*,.ev>*{min-width:0}
+@media(max-width:780px){.grid{grid-template-columns:minmax(0,1fr);padding:0 12px}}
 </style>
 </head>
 <body>
@@ -841,6 +887,7 @@ async function healthTick(){
   $("liveBadge").classList.toggle("sim", HEALTH_FAILS >= 2);
   $("liveLbl").textContent = HEALTH_FAILS >= 2 ? "RECONNECTING…" : "LIVE";
   updateAiStatus();
+  if(typeof chatStatus === "function") chatStatus();
 }
 function startHealthLoop(){
   if(HEALTH_TIMER) return;
@@ -1260,6 +1307,7 @@ function refreshAiButton(){
   btn.disabled = !S.result || !(AI_SAMPLE || serverAi());
 }
 function showAiFor(d){
+  if(typeof chatContextChanged === "function") chatContextChanged(d);
   if(AI_RUN && AI_RUN.stoppable) AI_RUN.ctrl.abort();
   const c = AI_CACHE.get(aiKey(d));
   $("aiBody").innerHTML = c ? c.html
@@ -1322,14 +1370,14 @@ function buildSynthFacts(d){
   };
 }
 
-/* Reads the server's event stream: meta, text pieces, then done or error. Keep-alive lines arrive every 2 s;
-   if nothing at all arrives for 4 minutes the request is given up. */
-async function streamServerNote(facts, ctrl, onText, onMeta){
-  const r = await fetch("api/synthesis", {method:"POST", headers:{"Content-Type":"application/json"},
-                                          body: JSON.stringify(facts), signal: ctrl.signal});
+/* Reads one of the server's event streams (api/synthesis, api/chat): meta, text pieces, then done or error.
+   Keep-alive lines arrive every 2 s; if nothing at all arrives for 4 minutes the request is given up. */
+async function streamSSE(url, body, ctrl, onText, onMeta = () => {}){
+  const r = await fetch(url, {method:"POST", headers:{"Content-Type":"application/json"},
+                              body: JSON.stringify(body), signal: ctrl.signal});
   if(!r.ok){
     const j = await r.json().catch(() => ({}));
-    throw new Error(Array.isArray(j.detail) ? "The AI service did not accept this analysis's values."
+    throw new Error(Array.isArray(j.detail) ? "The AI service did not accept this request: " + (j.detail[0] && j.detail[0].msg || "invalid values") + "."
                     : (j.detail || `Server error ${r.status}.`));
   }
   const reader = r.body.getReader(), dec = new TextDecoder();
@@ -1351,12 +1399,13 @@ async function streamServerNote(facts, ctrl, onText, onMeta){
         if(ev.type === "meta"){ model = ev.model; onMeta(ev); }
         else if(ev.type === "text"){ text += ev.text; onText(text); }
         else if(ev.type === "error"){ const e = new Error(ev.message); e.code = ev.code; e.partial = text; throw e; }
-        else if(ev.type === "done") return {text, model, elapsed_ms: ev.elapsed_ms};
+        else if(ev.type === "done") return {text, model, elapsed_ms: ev.elapsed_ms, sig: ev.sig};
       }
     }
   }finally{ clearTimeout(idle); reader.cancel().catch(() => {}); }
-  const e = new Error("The connection closed before the note was finished."); e.partial = text; throw e;
+  const e = new Error("The connection closed before the answer was finished."); e.partial = text; throw e;
 }
+const streamServerNote = (facts, ctrl, onText, onMeta) => streamSSE("api/synthesis", facts, ctrl, onText, onMeta);
 
 async function generateAISynthesis(){
   if(AI_RUN){ if(AI_RUN.stoppable) AI_RUN.ctrl.abort(); return; }
@@ -1860,5 +1909,236 @@ function runRegimeBacktest(){
 }
 </script>
 
+<button class="chat-fab" id="chatFab" onclick="toggleChat()" aria-controls="chatPanel" aria-expanded="false">💬 Ask AI</button>
+<aside class="chat-panel" id="chatPanel" aria-label="Ask the AI about these results" aria-hidden="true">
+  <div class="chat-head">
+    <div><div class="chat-title">Ask about these results</div><div class="chat-status" id="chatStatus"></div></div>
+    <div style="display:flex;gap:6px"><button class="chat-icon" onclick="newChat()" title="New chat" aria-label="New chat">↺</button>
+      <button class="chat-icon" onclick="toggleChat(false)" title="Close" aria-label="Close">✕</button></div>
+  </div>
+  <div class="chat-ctx"><span id="chatCtx"></span> <button class="chat-link" id="chatJsonBtn" onclick="toggleChatJson()">Show the JSON the AI sees</button></div>
+  <div class="chat-json" id="chatJson" hidden></div>
+  <div class="chat-log" id="chatLog" aria-live="polite"></div>
+  <div class="chat-sugs" id="chatSugs"></div>
+  <form class="chat-input" onsubmit="sendChat(event)">
+    <textarea id="chatText" rows="2" maxlength="2000" placeholder="Ask about the forecast, the score, a JSON field…" aria-label="Your question"></textarea>
+    <button class="btn" id="chatSend" type="submit">Send</button>
+  </form>
+  <div class="chat-foot">Rate answers with 👍 👎 or ✎ correct them: that becomes training data to fine-tune the model. Research, not investment advice.</div>
+</aside>
+<script>
+/* ═══ Chat: questions about everything on screen ═════════════════════════════════════════════════════════════
+   The AI gets the results as JSON (chatContext(): the event, its score breakdown, forecast cone, top analogues,
+   the posterior panel and the backtest, rounded and capped in size) plus a field guide the server adds
+   (deploy/synth_prompt.py). Answers stream from the MSI (api/chat). Each answer can be rated or corrected
+   (api/chat/feedback): the server keeps those as fine-tuning data (deploy/finetune_chat.py). */
+const CHAT = {msgs: [], run: null, key: null, jsonOpen: false};
+const r4 = (k, v) => (typeof v === "number" && !Number.isInteger(v)) ? +v.toPrecision(4) : v;
+const domVal = id => { const el = $(id); const t = el ? el.textContent.trim() : ""; return t && t !== "—" ? t : null; };
+
+function chatContext(){
+  const d = S.result;
+  const raw = d ? (S.eventIdx != null && DATA ? DATA.events[S.eventIdx] : S.liveEvent) : null;
+  const ctx = {terminal: "Brahmanda gold event-risk terminal", market: (DATA && DATA.market && DATA.market.display_name) || "Gold"};
+  if(!d) ctx.note = "No event is analysed yet: the user has not selected a feed event or typed a headline.";
+  else{
+    ctx.event = {headline: shortText(d.headline, 300), date: raw && raw.date ? String(raw.date).slice(0, 10) : null,
+      event_type: d.event_type || null, severity: d.severity_label || null,
+      source: S.liveEvent ? "analysed live by the server" : raw ? "precomputed snapshot (a real past run)"
+                          : "simulated in the browser without the server: numbers are illustrative only"};
+    if(raw && raw.score) ctx.score = raw.score;
+    else ctx.decision = {score: d.red_flag_score, label: d.red_flag_label, recommendation: d.recommendation};
+    const cone = {};
+    for(const [h, c] of Object.entries(d.forecast_cone || {})){
+      const {_approx, ...rest} = c; cone[h] = _approx ? {...rest, approx: true} : rest;
+    }
+    ctx.forecast_cone = cone;
+    const src = (raw && raw.analogues) || d.similar_events || [];
+    ctx.analogues = src.slice(0, 12).map(a => ({date: String(a.date || "").slice(0, 10), event_type: a.event_type,
+      similarity: a.similarity, r7: a.r7, r15: a.r15, r30: a.r30,
+      headline: shortText((DATA && DATA.train_headlines && DATA.train_headlines[a.event_id]) || a.summary || "", 110)}));
+    const f = buildSynthFacts(d);
+    ctx.analogue_summary = {n: (d.similar_events || []).length, by_type: f.analogue_types, outcome_15d: f.outcome_counts,
+                            behaviour: S.behavioural ? {mode: S.behavioural.mode, over: S.behavioural.over,
+                              under: S.behavioural.under, agree: S.behavioural.agree, n: S.behavioural.n} : null};
+    if(d._live) ctx.live = {elapsed_ms: d._live.elapsed_ms, price_context: d._live.price_context};
+  }
+  if($("kStats") && $("kStats").style.display === "grid")
+    ctx.posterior = {p5: domVal("kP5"), median: domVal("kMed"), p95: domVal("kP95"), method: domVal("postTag"),
+                     tail_threshold: $("pDelta") && $("pDelta").value + "%", alpha: $("pAlpha") && +$("pAlpha").value,
+                     gamma: $("pGamma") && +$("pGamma").value};
+  const bt = {sharpe: domVal("eqSharpe"), cumulative_return: domVal("eqTotalRet"), max_drawdown: domVal("eqMaxDD"),
+              win_rate: domVal("eqWinRate"), trades: domVal("eqNTrades"), flag_delta_mean_r: domVal("eqRFDiff")};
+  if(Object.values(bt).some(v => v)) ctx.backtest = bt;
+  const notes = domVal("calMsg");
+  if(notes && $("calMsg").style.display !== "none") ctx.notes = notes;
+  let out = JSON.parse(JSON.stringify(ctx, r4));
+  while(JSON.stringify(out).length > 22000 && out.analogues && out.analogues.length > 3) out.analogues.length = Math.ceil(out.analogues.length * 0.7);
+  if(JSON.stringify(out).length > 22000) delete out.analogues;
+  return out;
+}
+
+const chatReady = () => !!(AI_SAMPLE || (serverAi() && serverAi().chat !== false));
+function chatStatus(){
+  const st = serverAi();
+  $("chatStatus").textContent = AI_SAMPLE ? "Claude"
+    : st && st.chat === false ? "chat is switched off on this server"
+    : st ? (st.online ? `● your MSI · ${st.model || "model"}${st.busy ? " · busy" : ""}` : "○ your MSI looks offline: you can still try")
+    : "not connected: open the live terminal";
+  $("chatStatus").style.color = st && st.online ? "var(--up)" : st ? "var(--warn)" : "";
+  const d = S.result;
+  $("chatCtx").innerHTML = d ? `Looking at: <b>${escapeHtml(shortText(d.headline, 90))}</b>` : "No event analysed yet: pick one from the feed.";
+  const sugs = !d ? ["How does this terminal work?", "What does the decision score mean?", "What is a KDE forecast cone?"]
+    : ["Explain these results in plain English", "Explain the JSON field by field",
+       `Why is the score ${d.red_flag_score ?? "what it is"}?`, "How reliable is the 15-day forecast?",
+       "Which past events is this most like?", "What could make this analysis wrong?"]
+      .concat(domVal("eqSharpe") ? ["What does the backtest say about this signal?"] : []);
+  $("chatSugs").innerHTML = CHAT.msgs.length > 2 ? "" : sugs.map(q => `<button type="button">${escapeHtml(q)}</button>`).join("");
+  $("chatSend").textContent = CHAT.run ? "Stop" : "Send";
+  if(CHAT.jsonOpen) renderChatJson();
+}
+$("chatSugs").addEventListener("click", e => { const b = e.target.closest("button"); if(b) sendChat(null, b.textContent); });
+
+function toggleChat(open){
+  const p = $("chatPanel"), on = open ?? !p.classList.contains("open");
+  p.classList.toggle("open", on); p.setAttribute("aria-hidden", String(!on));
+  $("chatFab").setAttribute("aria-expanded", String(on)); $("chatFab").style.display = on ? "none" : "";
+  if(on){ chatStatus(); if(!CHAT.msgs.length) chatIntro(); setTimeout(() => $("chatText").focus(), 60); }
+}
+document.addEventListener("keydown", e => { if(e.key === "Escape" && $("chatPanel").classList.contains("open")) toggleChat(false); });
+$("chatText").addEventListener("keydown", e => { if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); sendChat(e); } });
+
+function chatIntro(){
+  if($("chatLog").children.length) return;
+  note(chatReady() ? "Ask anything about the analysis on screen. Click a field in “Show the JSON the AI sees” to have it explained."
+                   : "Chat needs the live terminal with your MSI connected (or this page opened as a Claude Artifact).");
+}
+function note(text){ const n = document.createElement("div"); n.className = "chat-note"; n.textContent = text; $("chatLog").appendChild(n); scrollChat(); }
+const scrollChat = () => { const l = $("chatLog"); l.scrollTop = l.scrollHeight; };
+function newChat(){ if(CHAT.run) CHAT.run.ctrl.abort(); CHAT.msgs = []; $("chatLog").innerHTML = ""; chatIntro(); chatStatus(); }
+function chatContextChanged(d){
+  const key = d ? `${d.headline}|${d.red_flag_score}` : null;
+  if(key === CHAT.key) return;
+  const had = CHAT.key !== null; CHAT.key = key;
+  if(had && CHAT.msgs.length && d) note(`Now looking at: ${shortText(d.headline, 80)}`);
+  if($("chatPanel").classList.contains("open")) chatStatus();
+}
+
+/* the JSON viewer: every key is a button that asks the AI to explain that field */
+function toggleChatJson(){
+  CHAT.jsonOpen = !CHAT.jsonOpen; $("chatJson").hidden = !CHAT.jsonOpen;
+  $("chatJsonBtn").textContent = CHAT.jsonOpen ? "Hide the JSON" : "Show the JSON the AI sees";
+  if(CHAT.jsonOpen) renderChatJson();
+}
+function renderChatJson(){
+  const node = (v, path, key, depth) => {
+    const label = key == null ? "" : `<button class="k" data-path="${escapeHtml(path)}">${escapeHtml(key)}</button>: `;
+    if(v && typeof v === "object"){
+      const entries = Array.isArray(v) ? v.map((x, i) => [i, x]) : Object.entries(v);
+      const kids = entries.map(([k, x]) => node(x, path ? `${path}${Array.isArray(v) ? `[${k}]` : "." + k}` : String(k), k, depth + 1)).join("");
+      const sum = Array.isArray(v) ? `[${v.length}]` : `{${entries.length}}`;
+      return `<details ${depth < 1 ? "open" : ""}><summary>${label}${sum}</summary>${kids}</details>`;
+    }
+    const cls = typeof v === "number" ? "v n" : typeof v === "string" ? "v s" : "v";
+    return `<div class="row">${label}<span class="${cls}" data-path="${escapeHtml(path)}">${escapeHtml(JSON.stringify(v))}</span></div>`;
+  };
+  $("chatJson").innerHTML = node(chatContext(), "", null, 0);
+}
+$("chatJson").addEventListener("click", e => {
+  const k = e.target.closest(".k"); if(!k) return;
+  e.preventDefault();
+  const path = k.dataset.path, ctx = chatContext();
+  const val = path.split(/\.|\[|\]/).filter(Boolean).reduce((o, p) => o == null ? o : o[p], ctx);
+  const shown = JSON.stringify(val); 
+  sendChat(null, `Explain the field \`${path}\`${shown && shown.length < 160 ? ` (value ${shown})` : ""}: what it means and what it says about this event.`);
+});
+
+function botBubble(){
+  const el = document.createElement("div"); el.className = "chat-msg bot";
+  el.innerHTML = `<div class="body"><span style="color:var(--muted)">…</span></div><div class="meta"></div>`;
+  $("chatLog").appendChild(el); scrollChat();
+  return el;
+}
+async function sendChat(ev, preset){
+  if(ev) ev.preventDefault();
+  if(CHAT.run){ CHAT.run.ctrl.abort(); return; }
+  if(!chatReady()){ toggleChat(true); note("No AI is connected: start the worker on your MSI (deploy/synth_worker.py)."); return; }
+  const q = (preset ?? $("chatText").value).trim();
+  if(!q) return;
+  if(preset == null) $("chatText").value = "";
+  const u = document.createElement("div"); u.className = "chat-msg user"; u.textContent = q; $("chatLog").appendChild(u);
+  CHAT.msgs.push({role: "user", content: q.slice(0, 2000)});
+  const history = CHAT.msgs.slice(-12), ctx = chatContext();
+  const bubble = botBubble(), body = bubble.querySelector(".body"), meta = bubble.querySelector(".meta");
+  const show = t => { body.innerHTML = mdSafe(t); scrollChat(); };
+  CHAT.run = {ctrl: new AbortController()}; chatStatus();
+  try{
+    let res;
+    if(serverAi() && serverAi().chat !== false){
+      res = await streamSSE("api/chat", {messages: history, context: ctx}, CHAT.run.ctrl, show,
+                            m => { meta.textContent = `${m.model || "AI"} · writing…`; });
+    }else{
+      const prompt = "You explain the results of a gold event-risk terminal. Use only these results (JSON):\n"
+        + JSON.stringify(ctx) + "\n\nConversation:\n" + history.map(m => `${m.role}: ${m.content}`).join("\n") + "\nassistant:";
+      res = await AI_SAMPLE(prompt, {onText: ({text}) => show(text)}); res.model = "Claude";
+    }
+    show(res.text);
+    CHAT.msgs.push({role: "assistant", content: res.text.slice(0, 4000)});
+    feedbackBar(meta, {history, ctx, answer: res.text, sig: res.sig, model: res.model}, res);
+  }catch(e){
+    CHAT.msgs.pop();                                   // the question goes back out of the history, so it can be retried
+    const stopped = e.name === "AbortError";
+    if(e.partial) show(e.partial); else if(!stopped) body.innerHTML = "";
+    const msg = stopped ? "Stopped." : e.name === "TimeoutError" ? "The AI stopped responding."
+      : e.name === "TypeError" ? "Could not reach the server." : e.message;
+    meta.innerHTML = `<span class="err">${escapeHtml(msg)}</span>` + (stopped ? "" : ` <button class="fb" type="button">Try again</button>`);
+    const again = meta.querySelector("button"); if(again) again.onclick = () => { bubble.remove(); u.remove(); sendChat(null, q); };
+  }finally{ CHAT.run = null; chatStatus(); }
+}
+
+/* 👍 / 👎 / ✎: stored on the server as fine-tuning data (only answers this server signed) */
+function feedbackBar(meta, item, res){
+  const secs = res.elapsed_ms ? ` · ${(res.elapsed_ms / 1000).toFixed(1)} s` : "";
+  meta.innerHTML = `<span>${escapeHtml(item.model || "AI")}${secs}</span>`;
+  if(!item.sig) return;                                // Claude-artifact answers are not signed: no feedback
+  meta.insertAdjacentHTML("beforeend", `<button class="fb" data-r="up" title="Good answer">👍</button>
+    <button class="fb" data-r="down" title="Wrong or unhelpful">👎</button><button class="fb" data-r="edit" title="Write the answer it should have given">✎ Improve</button>`);
+  meta.addEventListener("click", async e => {
+    const b = e.target.closest(".fb[data-r]"); if(!b) return;
+    if(b.dataset.r === "edit"){
+      if(meta.parentNode.querySelector("textarea")) return;
+      const box = document.createElement("div");
+      box.innerHTML = `<textarea aria-label="The better answer"></textarea><div class="meta"><button class="fb" data-save>Save correction</button>
+        <button class="fb" data-cancel>Cancel</button><span>The model learns from this exact text.</span></div>`;
+      box.querySelector("textarea").value = item.answer;
+      meta.after(box); box.querySelector("textarea").focus();
+      box.querySelector("[data-cancel]").onclick = () => box.remove();
+      box.querySelector("[data-save]").onclick = async () => {
+        const fixed = box.querySelector("textarea").value.trim();
+        if(!fixed || fixed === item.answer.trim()){ toast("Change the answer first, then save."); return; }
+        if(await sendFeedback(item, "down", fixed)){ box.remove(); markDone(meta, "Correction saved for fine-tuning ✓"); }
+      };
+      return;
+    }
+    if(await sendFeedback(item, b.dataset.r)) markDone(meta, b.dataset.r === "up" ? "Thanks: kept as a good example ✓" : "Thanks: noted ✓", b);
+  });
+}
+function markDone(meta, text, btn){
+  meta.querySelectorAll(".fb[data-r]").forEach(x => { x.disabled = true; x.classList.toggle("on", x === btn); });
+  meta.insertAdjacentHTML("beforeend", `<span>${escapeHtml(text)}</span>`);
+}
+async function sendFeedback(item, rating, correction = null){
+  try{
+    const r = await fetchT("api/chat/feedback", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({messages: item.history, context: item.ctx, answer: item.answer, sig: item.sig, rating,
+                            correction, model: item.model})}, 15000);
+    if(r.ok) return true;
+    const j = await r.json().catch(() => ({}));
+    toast(j.detail ? String(j.detail) : `Could not save the feedback (error ${r.status}).`);
+  }catch(e){ toast("Could not save the feedback: " + errText(e)); }
+  return false;
+}
+chatStatus();
+</script>
 </body>
 </html>

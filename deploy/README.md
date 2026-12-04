@@ -81,6 +81,28 @@ python prompt_lab.py --event 12 --template my_prompt.txt           # your own wo
 
 The live prompt is in `synth_prompt.py`; change it there and the terminal uses the new wording after a redeploy.
 
+**Chat ("💬 Ask AI", bottom right of the terminal).** Ask anything about the analysis on screen. The AI gets the results
+as JSON (the event, its score breakdown, the forecast cone, the top analogues, the posterior panel and the backtest)
+plus a field guide (`synth_prompt.CHAT_SYSTEM`), and answers from your MSI. "Show the JSON the AI sees" lists exactly
+what it was given; click any field to have it explained. Each visitor can ask 8 questions a minute (`SYNTH_CHAT_PER_MINUTE`);
+`SYNTH_CHAT=0` turns chat off.
+
+**Fine-tuning from the chat.** Under each answer: 👍 keeps it as a good example, 👎 marks it wrong, ✎ Improve lets you
+write the answer it should have given. These are saved in `DATA_DIR/chat_feedback.jsonl` (set `DATA_DIR=/data` with a
+Railway volume, or they are lost on redeploy). Only answers the server itself produced can be rated, so nobody can
+upload made-up conversations, but corrections are whatever was typed: read them before training.
+
+```
+curl -H "Authorization: Bearer <SYNTH_ADMIN_TOKEN or SYNTH_WORKER_TOKEN>" \
+     "https://terminal.brahmanda.com.au/api/chat/dataset?kind=sft" -o chat_sft.jsonl     # or kind=dpo / raw
+python finetune_chat.py --data chat_sft.jsonl --base Qwen/Qwen2.5-7B-Instruct --out runs/chat_v1
+```
+
+`finetune_chat.py` trains a LoRA adapter on the answers only (not the instructions or the JSON), reports validation
+loss before and after, and prints the commands to load the result into Ollama. Compare it with the current model in
+`prompt_lab.py` before switching the worker's `SYNTH_MODEL` to it. A few dozen good corrections improve tone and field
+explanations; fine-tuning does not teach the model new market facts.
+
 **Direct mode.** If the MSI already has an address the server can reach (a Cloudflare Tunnel or Tailscale Funnel), set
 `SYNTH_URL` instead and the server calls it itself. Never expose Ollama to the internet without a token in front of it.
 
@@ -94,6 +116,11 @@ The live prompt is in `synth_prompt.py`; change it there and the terminal uses t
 | `SYNTH_TIMEOUT` | 180 | seconds to wait for the first words (model loading) |
 | `SYNTH_MAX_TOKENS` | 700 | length limit of a note |
 | `SYNTH_PER_MINUTE` | 3 | notes per visitor per minute |
+| `SYNTH_CHAT_PER_MINUTE` | 8 | chat questions per visitor per minute |
+| `SYNTH_CHAT` | 1 | `0` turns the chat off |
+| `SYNTH_NUM_CTX` | 8192 | Ollama context window (the chat's results JSON needs more than Ollama's default) |
+| `SYNTH_ADMIN_TOKEN` | the worker token | needed to download the feedback dataset |
+| `DATA_DIR` | deploy/runtime | where chat feedback is stored; use a Railway volume (`/data`) |
 
 `/api/health` and `/api/synthesis/status` show whether the MSI is online and which model it runs.
 

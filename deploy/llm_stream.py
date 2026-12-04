@@ -31,9 +31,11 @@ def _post(url: str, body: dict, token: Optional[str], timeout: float):
 
 
 def stream_chat(base_url: str, model: str, messages: list, api: str = "ollama", token: Optional[str] = None,
-                timeout: float = 180.0, max_tokens: int = 700, temperature: float = 0.3) -> Iterator[str]:
+                timeout: float = 180.0, max_tokens: int = 700, temperature: float = 0.3,
+                num_ctx: Optional[int] = None) -> Iterator[str]:
     """Yields pieces of the answer as they arrive. `timeout` is the longest wait for any single piece
-    (the first one includes loading the model into memory)."""
+    (the first one includes loading the model into memory). `num_ctx` sets Ollama's context window: its default
+    (2-4k tokens) silently cuts long inputs from the front, which would drop the instructions."""
     base = base_url.rstrip("/")
     if api == "openai":
         url = base + ("" if base.endswith("/v1") else "/v1") + "/chat/completions"
@@ -42,7 +44,7 @@ def stream_chat(base_url: str, model: str, messages: list, api: str = "ollama", 
     else:
         url = base + "/api/chat"
         body = {"model": model, "messages": messages, "stream": True, "think": False,
-                "options": {"temperature": temperature, "num_predict": max_tokens}}
+                "options": {"temperature": temperature, "num_predict": max_tokens, **({"num_ctx": num_ctx} if num_ctx else {})}}
         try:
             resp = _post(url, body, token, timeout)
         except LLMError as e:

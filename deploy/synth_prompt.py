@@ -2,6 +2,7 @@
 Standard library only. `facts` is the dict the dashboard sends to POST /api/synthesis."""
 from __future__ import annotations
 
+import json
 import re
 from typing import Optional
 
@@ -129,3 +130,43 @@ def numbers_not_in_input(answer: str, prompt: str) -> list:
         if not any(abs(a - g) <= 0.051 or abs(a - round(g)) < 1e-9 for g in given) and raw not in bad:
             bad.append(raw)
     return bad
+
+
+# ── chat: questions about the results on screen ─────────────────────────────────────────────────────────────────────
+GLOSSARY = """FIELD GUIDE (what the JSON fields mean):
+- event: the news event being analysed (headline, date, event_type, severity 1-5 from the event classifier).
+- analogues: past headlines most similar to this one. similarity = cosine similarity of text embeddings (0-1);
+  r7 / r15 / r30 = gold's % return 7 / 15 / 30 days after that past event; recency_weight = how much recent precedents count.
+- forecast_cone["7"|"15"|"30"]: the spread of gold's return over that horizon, from a kernel density estimate (KDE) over
+  the analogues' returns, weighted by similarity and recency. p5 / median / p95 = 5th / 50th / 95th percentile.
+  is_bimodal = the distribution has two separate peaks (two different scenarios). tail_weight = share of probability in
+  large moves. n_analogues = precedents used. tau_effective = similarity cut-off actually used (lower = looser match,
+  less reliable). approx = no KDE at that horizon, plain percentiles of the analogues instead. realised_r = what really
+  happened afterwards (past events only); covers_90 = 1 if that fell inside p5-p95. signal / red_flag = the cone's verdict.
+- score.informational: is this news new? mean_sim = average similarity of the analogues, novelty = 1 - mean_sim, total 0-100.
+- score.behavioural: how gold behaved after the analogues. over = share where the 7-day move was bigger than the 15-day
+  move (the first reaction faded), under = share where it kept extending, agree = share moving in the same direction,
+  mode = Fade / Follow / Mixed.
+- score.structural: market state. regime = contango or backwardation (from the futures spread), spread = that spread,
+  vol = implied volatility, partial = some market data was missing.
+- score.composite: the three parts combined into score 0-100, label and conviction. action = the suggested ticket.
+- analogue_summary: counts by event type and by 15-day outcome bucket, and the behaviour split, as shown on screen.
+- posterior: the panel's own posterior run (if the user pressed Run posterior): p5 / median / p95 and its settings.
+- backtest: the screen's backtest of trading flagged events: Sharpe, cumulative return, max drawdown, win rate, trades.
+- notes: data caveats shown on screen (uncalibrated parameters, illustrative prices).
+A precedent only counts once its whole 30-day outcome window closed before the event, so no result uses the future."""
+
+CHAT_SYSTEM = ("You are the analyst assistant inside the Brahmanda gold event-risk terminal. The user is looking at the "
+               "results below, given as JSON. Answer questions about them: what a field means, what the numbers say, how "
+               "reliable they are, and what they imply. Use only numbers that appear in the results; if something is not "
+               "in them, say so plainly instead of guessing. When explaining JSON, name the field (for example "
+               "forecast_cone.15.p95) and its value. Keep answers under 200 words unless asked for more. Point out thin "
+               "data (few analogues, low similarity, approx cones, bimodal outcomes). This is research, not investment "
+               "advice.\n\n" + GLOSSARY)
+
+
+def chat_messages(history: list, context: dict) -> list:
+    """The full conversation sent to the model: instructions + the results JSON, then the visible chat."""
+    results = json.dumps(context, separators=(",", ":"), ensure_ascii=False)
+    return [{"role": "system", "content": CHAT_SYSTEM + "\n\nRESULTS ON SCREEN (JSON):\n" + results}] + \
+           [{"role": m["role"], "content": m["content"]} for m in history]

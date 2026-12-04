@@ -56,7 +56,7 @@ def answer(server: Server, job: dict, a) -> None:
 
     try:
         for piece in stream_chat(a.ollama, a.model, job["messages"], a.api, None, a.timeout,
-                                 int(job.get("max_tokens") or 700)):
+                                 int(job.get("max_tokens") or 700), num_ctx=job.get("num_ctx")):
             buf += piece
             if time.monotonic() - last >= FLUSH_S:
                 push()

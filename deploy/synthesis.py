@@ -11,13 +11,23 @@ Two ways to reach it; set either or both (the worker wins while it is connected)
                                          SYNTH_API=ollama|openai  SYNTH_TOKEN=<sent as Bearer, optional>
 
 Other settings: SYNTH_TIMEOUT (seconds to wait for the first words, default 180), SYNTH_MAX_TOKENS (700),
-SYNTH_PER_MINUTE (requests per visitor per minute, default 3).
+SYNTH_PER_MINUTE (notes per visitor per minute, default 3), SYNTH_NUM_CTX (Ollama context window, default 8192).
 
-The browser never sends a prompt: it sends the analysis numbers, the server checks them and writes the prompt, so the
-endpoint cannot be used as a free general-purpose chatbot on your machine.
+Note (POST /api/synthesis): the browser sends the analysis numbers, the server checks them and writes the prompt.
+
+Chat (POST /api/chat): questions about the results on screen. The page sends the conversation and the results JSON
+(capped in size); the server adds the instructions and a field guide (synth_prompt.CHAT_SYSTEM). SYNTH_CHAT_PER_MINUTE
+(default 8) limits each visitor; SYNTH_CHAT=0 turns chat off.
+
+Fine-tuning data: every chat answer carries a signature; POST /api/chat/feedback stores a rating and optional corrected
+answer for it in DATA_DIR/chat_feedback.jsonl (signed answers only, so the file cannot be filled with made-up
+conversations). GET /api/chat/dataset?kind=sft|dpo|raw (Bearer SYNTH_ADMIN_TOKEN, else SYNTH_WORKER_TOKEN) downloads it
+in the format finetune_chat.py trains on. Review it before training: corrections are whatever visitors typed.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import queue
@@ -25,11 +35,12 @@ import threading
 import time
 import uuid
 from collections import defaultdict, deque
-from typing import Callable, Dict, Iterator, Optional
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterator, List, Literal, Optional
 
 import secrets
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, field_validator
 
@@ -39,6 +50,8 @@ from synth_prompt import SYSTEM
 
 WORKER_SEEN_S = 45          # a worker that has not polled for this long counts as offline
 PICKUP_S = 20               # how long a request waits for the worker to take it
+CONTEXT_MAX = 24000         # characters of results JSON a chat may send (about 6k tokens)
+FEEDBACK_MAX_BYTES = 50_000_000
 
 
 class ConeIn(BaseModel):
@@ -91,14 +104,55 @@ class ResultIn(BaseModel):
     error: Optional[str] = Field(default=None, max_length=500)
 
 
+class ChatMsg(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
+def _context_ok(v: dict) -> dict:
+    if len(json.dumps(v, separators=(",", ":"), ensure_ascii=False)) > CONTEXT_MAX:
+        raise ValueError(f"the results JSON is larger than {CONTEXT_MAX} characters")
+    return v
+
+
+class ChatIn(BaseModel):
+    messages: List[ChatMsg] = Field(min_length=1, max_length=20)
+    context: Dict[str, Any] = {}
+
+    @field_validator("messages")
+    @classmethod
+    def _ends_with_question(cls, v):
+        if v[-1].role != "user":
+            raise ValueError("the last message must be the user's question")
+        if sum(len(m.content) for m in v) > 16000:
+            raise ValueError("the conversation is too long: start a new chat")
+        return v
+
+    _ctx = field_validator("context")(classmethod(lambda cls, v: _context_ok(v)))
+
+
+class FeedbackIn(BaseModel):
+    messages: List[ChatMsg] = Field(min_length=1, max_length=20)
+    context: Dict[str, Any] = {}
+    answer: str = Field(min_length=1, max_length=12000)
+    sig: str = Field(min_length=10, max_length=128)
+    rating: Literal["up", "down"]
+    correction: Optional[str] = Field(default=None, max_length=6000)
+    note: Optional[str] = Field(default=None, max_length=500)
+    model: Optional[str] = Field(default=None, max_length=80)
+
+    _ctx = field_validator("context")(classmethod(lambda cls, v: _context_ok(v)))
+
+
 def build_prompt(b: SynthIn) -> str:
     return synth_prompt.build_prompt(b.model_dump())
 
 
 class _Job:
-    def __init__(self, messages: list):
+    def __init__(self, messages: list, max_tokens: int = 700, num_ctx: Optional[int] = None):
         self.id = uuid.uuid4().hex
         self.messages = messages
+        self.max_tokens, self.num_ctx = max_tokens, num_ctx
         self.out: "queue.Queue[tuple]" = queue.Queue()
         self.picked = threading.Event()
         self.cancelled = threading.Event()
@@ -107,7 +161,9 @@ class _Job:
 class Synthesizer:
     def __init__(self, url: Optional[str] = None, api: Optional[str] = None, model: Optional[str] = None,
                  token: Optional[str] = None, worker_token: Optional[str] = None, timeout: Optional[float] = None,
-                 max_tokens: Optional[int] = None, per_minute: Optional[int] = None):
+                 max_tokens: Optional[int] = None, per_minute: Optional[int] = None,
+                 chat_per_minute: Optional[int] = None, data_dir: Optional[Path] = None,
+                 admin_token: Optional[str] = None):
         env = os.environ.get
         self.url = url if url is not None else env("SYNTH_URL", "")
         self.api = (api or env("SYNTH_API", "ollama")).lower()
@@ -117,6 +173,13 @@ class Synthesizer:
         self.timeout = float(timeout or env("SYNTH_TIMEOUT", "180"))
         self.max_tokens = int(max_tokens or env("SYNTH_MAX_TOKENS", "700"))
         self.per_minute = int(per_minute or env("SYNTH_PER_MINUTE", "3"))
+        self.chat_per_minute = int(chat_per_minute or env("SYNTH_CHAT_PER_MINUTE", "8"))
+        self.chat_on = env("SYNTH_CHAT", "1").lower() not in ("0", "false", "no", "off")
+        self.num_ctx = int(env("SYNTH_NUM_CTX", "8192"))
+        self.admin_token = admin_token if admin_token is not None else (env("SYNTH_ADMIN_TOKEN", "") or self.worker_token)
+        self.secret = (env("SYNTH_FEEDBACK_SECRET", "") or self.worker_token or secrets.token_hex(32)).encode()
+        self.data_dir = Path(data_dir or env("DATA_DIR") or Path(__file__).resolve().parent / "runtime")
+        self._feedback_lock = threading.Lock()
         self.slot = threading.BoundedSemaphore(1)       # one note at a time: one GPU
         self.jobs: "queue.Queue[_Job]" = queue.Queue()
         self.active: Dict[str, _Job] = {}
@@ -162,29 +225,36 @@ class Synthesizer:
         if not self.enabled:
             return {"enabled": False}
         if self.worker_online():
-            return {"enabled": True, "online": True, "mode": "worker", "model": self.worker_model, "busy": self._busy}
+            return {"enabled": True, "online": True, "mode": "worker", "model": self.worker_model, "busy": self._busy,
+                    "chat": self.chat_on}
         direct = self.direct_online()
         return {"enabled": True, "online": bool(direct), "mode": "direct" if self.url else "worker",
                 "model": self.model if self.url else self.worker_model, "busy": self._busy,
-                "checking": direct is None and bool(self.url),
+                "checking": direct is None and bool(self.url), "chat": self.chat_on,
                 "detail": self._direct["error"] if self.url else "the MSI worker is not connected"}
 
     # ── running a note ──────────────────────────────────────────────────────────────────────────────────────────
-    def _allow(self, ip: str) -> bool:
+    def _allow(self, ip: str, kind: str = "note") -> bool:
+        limit = {"note": self.per_minute, "chat": self.chat_per_minute, "feedback": 30}[kind]
         now = time.monotonic()
         with self._hits_lock:
-            q = self._hits[ip]
+            q = self._hits[(kind, ip)]
             while q and now - q[0] > 60:
                 q.popleft()
-            if len(q) >= self.per_minute:
+            if len(q) >= limit:
                 return False
             q.append(now)
             return True
 
-    def _start_direct(self, messages: list, out: "queue.Queue[tuple]", stop: threading.Event):
+    def sign(self, messages: list, context: dict, answer: str) -> str:
+        blob = json.dumps({"m": messages, "c": context, "a": answer}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return hmac.new(self.secret, blob.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    def _start_direct(self, messages: list, out: "queue.Queue[tuple]", stop: threading.Event, max_tokens: int):
         """Streams from the LLM in a thread into `out`, the same queue shape the worker fills."""
         def work():
-            gen = stream_chat(self.url, self.model, messages, self.api, self.token or None, self.timeout, self.max_tokens)
+            gen = stream_chat(self.url, self.model, messages, self.api, self.token or None, self.timeout, max_tokens,
+                              num_ctx=self.num_ctx)
             try:
                 for piece in gen:
                     if stop.is_set():
@@ -198,9 +268,20 @@ class Synthesizer:
         threading.Thread(target=work, daemon=True, name="synth-direct").start()
 
     def run(self, body: SynthIn, stop: Optional[threading.Event] = None) -> Iterator[str]:
+        messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": build_prompt(body)}]
+        return self.stream_messages(messages, stop, self.max_tokens)
+
+    def run_chat(self, body: ChatIn, stop: Optional[threading.Event] = None) -> Iterator[str]:
+        history = [m.model_dump() for m in body.messages][-12:]
+        messages = synth_prompt.chat_messages(history, body.context)
+        return self.stream_messages(messages, stop, min(self.max_tokens, 600),
+                                    sign=lambda answer: self.sign(history, body.context, answer))
+
+    def stream_messages(self, messages: list, stop: Optional[threading.Event] = None, max_tokens: int = 700,
+                        sign: Optional[Callable[[str], str]] = None) -> Iterator[str]:
         """Server-sent events: start, meta, text (many), then done or error. A comment line every 2 s keeps the
         connection open through proxies while the model loads. Setting `stop` (the visitor left) ends it within 2 s
-        and tells the worker to stop."""
+        and tells the worker to stop. With `sign`, the done event carries a signature of the answer (for feedback)."""
         stop = stop or threading.Event()
 
         def ev(**kw):
@@ -216,18 +297,17 @@ class Synthesizer:
                 yield ev(type="error", code="busy", message="The AI is busy writing another note. Try again in a minute.")
                 return
             yield keep_alive
-        self._busy, job, n = True, None, 0
+        self._busy, job, n, answer = True, None, 0, []
         try:
-            messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": build_prompt(body)}]
             if self.worker_online():
-                job = _Job(messages)
+                job = _Job(messages, max_tokens, self.num_ctx)
                 self.active[job.id] = job
                 self.jobs.put(job)
                 out = job.out
                 yield ev(type="meta", mode="worker", model=self.worker_model)
             elif self.url:
                 out = queue.Queue()
-                self._start_direct(messages, out, stop)
+                self._start_direct(messages, out, stop, max_tokens)
                 yield ev(type="meta", mode="direct", model=self.model)
             else:
                 yield ev(type="error", code="offline", message="The MSI is offline (its worker is not connected).")
@@ -248,11 +328,13 @@ class Synthesizer:
                 last = time.monotonic()
                 if kind == "text":
                     n += len(value)
+                    answer.append(value)
                     yield ev(type="text", text=value)
                 elif kind == "error":
                     raise LLMError(value)
                 else:
-                    yield (ev(type="done", elapsed_ms=int((time.monotonic() - t0) * 1000)) if n else
+                    extra = {"sig": sign("".join(answer))} if sign and n else {}
+                    yield (ev(type="done", elapsed_ms=int((time.monotonic() - t0) * 1000), **extra) if n else
                            ev(type="error", code="empty", message="The model returned an empty answer."))
                     return
         except LLMError as e:
@@ -278,16 +360,7 @@ class Synthesizer:
         def synth_status():
             return self.status()
 
-        @app.post("/api/synthesis")
-        async def synthesis(body: SynthIn, request: Request):
-            if not self.enabled:
-                raise HTTPException(503, "AI synthesis is not set up on this server.")
-            if not self._allow(client_ip(request)):
-                raise HTTPException(429, "Too many AI notes from your address. Try again in a minute.",
-                                    headers={"Retry-After": "60"})
-            stop = threading.Event()
-            events = self.run(body, stop)
-
+        def sse(events, stop: threading.Event, request: Request):
             async def stream():
                 try:
                     while True:
@@ -302,6 +375,56 @@ class Synthesizer:
             return StreamingResponse(stream(), media_type="text/event-stream",
                                      headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no",
                                               "Content-Encoding": "identity"})
+
+        def gate(request: Request, kind: str):
+            if not self.enabled:
+                raise HTTPException(503, "AI synthesis is not set up on this server.")
+            if kind == "chat" and not self.chat_on:
+                raise HTTPException(503, "Chat is switched off on this server.")
+            if not self._allow(client_ip(request), kind):
+                raise HTTPException(429, f"Too many {'questions' if kind == 'chat' else 'requests'} from your address. "
+                                         "Try again in a minute.", headers={"Retry-After": "60"})
+
+        @app.post("/api/synthesis")
+        async def synthesis(body: SynthIn, request: Request):
+            gate(request, "note")
+            stop = threading.Event()
+            return sse(self.run(body, stop), stop, request)
+
+        @app.post("/api/chat")
+        async def chat(body: ChatIn, request: Request):
+            gate(request, "chat")
+            stop = threading.Event()
+            return sse(self.run_chat(body, stop), stop, request)
+
+        @app.post("/api/chat/feedback")
+        def chat_feedback(body: FeedbackIn, request: Request):
+            gate(request, "feedback")
+            history = [m.model_dump() for m in body.messages][-12:]
+            if not hmac.compare_digest(body.sig, self.sign(history, body.context, body.answer)):
+                raise HTTPException(403, "This answer was not produced by this server (or it was edited).")
+            row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "rating": body.rating,
+                   "model": body.model, "messages": history, "context": body.context, "answer": body.answer,
+                   "correction": (body.correction or "").strip() or None, "note": (body.note or "").strip() or None,
+                   "sig": body.sig}
+            path = self.data_dir / "chat_feedback.jsonl"
+            with self._feedback_lock:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if path.exists() and path.stat().st_size > FEEDBACK_MAX_BYTES:
+                    raise HTTPException(507, "The feedback file is full. Download and clear it first.")
+                with path.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            return {"ok": True, "saved": "correction" if row["correction"] else body.rating}
+
+        @app.get("/api/chat/dataset")
+        def chat_dataset(request: Request, kind: Literal["sft", "dpo", "raw"] = "sft"):
+            auth = request.headers.get("authorization", "")
+            if not self.admin_token or not (auth.lower().startswith("bearer ")
+                                            and secrets.compare_digest(auth[7:], self.admin_token)):
+                raise HTTPException(401, "Needs Authorization: Bearer <SYNTH_ADMIN_TOKEN or SYNTH_WORKER_TOKEN>.")
+            return PlainTextResponse(feedback_dataset(self.data_dir / "chat_feedback.jsonl", kind),
+                                     media_type="application/x-ndjson",
+                                     headers={"Content-Disposition": f'attachment; filename="chat_{kind}.jsonl"'})
 
         @app.get("/api/synth/worker/next")
         def worker_next(request: Request, model: str = "", wait: float = 25):
@@ -318,7 +441,7 @@ class Synthesizer:
                     continue
                 job.picked.set()
                 self.worker_seen = time.monotonic()
-                return {"id": job.id, "messages": job.messages, "max_tokens": self.max_tokens}
+                return {"id": job.id, "messages": job.messages, "max_tokens": job.max_tokens, "num_ctx": job.num_ctx}
             self.worker_seen = time.monotonic()
             return Response(status_code=204)
 
@@ -336,3 +459,29 @@ class Synthesizer:
             elif body.done:
                 job.out.put(("done", None))
             return {"ok": True}
+
+
+def feedback_dataset(path: Path, kind: str = "sft") -> str:
+    """sft: one chat per line ({"messages": [...]}) ending with the corrected answer, or the original one if it was
+    rated up. dpo: {"prompt": [...], "chosen": correction, "rejected": original} for corrected answers.
+    raw: the stored rows. Later feedback on the same answer replaces earlier feedback."""
+    if not path.exists():
+        return ""
+    rows = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        rows[r.get("sig")] = r
+    out = []
+    for r in rows.values():
+        if kind == "raw":
+            out.append(r)
+            continue
+        msgs = synth_prompt.chat_messages(r["messages"], r.get("context") or {})
+        if kind == "sft" and (r.get("correction") or r.get("rating") == "up"):
+            out.append({"messages": msgs + [{"role": "assistant", "content": r.get("correction") or r["answer"]}]})
+        elif kind == "dpo" and r.get("correction"):
+            out.append({"prompt": msgs, "chosen": r["correction"], "rejected": r["answer"]})
+    return "".join(json.dumps(o, ensure_ascii=False) + "\n" for o in out)

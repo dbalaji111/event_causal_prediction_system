@@ -128,7 +128,7 @@ def test_worker_mode_end_to_end(llm, monkeypatch):
     try:
         assert httpx.get(base + "/api/synthesis/status").json() == {
             "enabled": True, "online": False, "mode": "worker", "model": None, "busy": False, "checking": False,
-            "detail": "the MSI worker is not connected"}
+            "chat": True, "detail": "the MSI worker is not connected"}
         assert read_events(base)[-1]["code"] == "offline"
         assert httpx.get(base + "/api/synth/worker/next", headers={"Authorization": "Bearer wrong"}).status_code == 401
 
@@ -191,3 +191,72 @@ def test_prompt_lab_pieces():
         SynthIn(**f)                                     # the server accepts what the lab builds
     prompt = build_prompt(SynthIn(**BODY))
     assert numbers_not_in_input("Median +0.9% at 15 days, P95 5.2%, 60% faded; up 12.5% soon.", prompt) == ["12.5"]
+
+
+CTX = {"event": {"headline": "Gold jumps as safe-haven demand surges", "date": "2024-04-12"},
+       "forecast_cone": {"15": {"p5": -3.5, "median": 0.9, "p95": 5.2, "is_bimodal": True}}}
+
+
+def read_chat(base, body, timeout=30):
+    out = []
+    with httpx.stream("POST", base + "/api/chat", json=body, timeout=timeout) as r:
+        assert r.status_code == 200, r.read()
+        for line in r.iter_lines():
+            if line.startswith("data: "):
+                out.append(json.loads(line[6:]))
+    return out
+
+
+@pytest.mark.parametrize("mode", ["direct", "worker"])
+def test_chat_feedback_and_dataset(llm, tmp_path, monkeypatch, mode):
+    synth = (Synthesizer(url=llm, model="qwen-test", worker_token="tok", data_dir=tmp_path, admin_token="adm")
+             if mode == "direct" else Synthesizer(url="", worker_token="tok", data_dir=tmp_path, admin_token="adm"))
+    server, base = serve(synth)
+    try:
+        if mode == "worker":
+            monkeypatch.setenv("SYNTH_WORKER_TOKEN", "tok")
+            threading.Thread(target=synth_worker.main, args=(["--server", base, "--ollama", llm, "--model", "qwen-test"],),
+                             daemon=True).start()
+            for _ in range(100):
+                if synth.worker_online():
+                    break
+                time.sleep(0.05)
+        q = [{"role": "user", "content": "What does forecast_cone.15.p95 mean here?"}]
+        ev = read_chat(base, {"messages": q, "context": CTX})
+        answer = "".join(e["text"] for e in ev if e["type"] == "text")
+        assert ev[-1]["type"] == "done" and answer == "Gold rallied on safe-haven demand." and len(ev[-1]["sig"]) == 64
+        sent = FakeLLM.seen[-1]
+        assert sent["messages"][0]["role"] == "system" and "forecast_cone.15.p95" in sent["messages"][0]["content"]
+        assert '"p95":5.2' in sent["messages"][0]["content"] and sent["messages"][-1]["content"] == q[0]["content"]
+        assert sent["options"]["num_ctx"] == 8192
+
+        fb = {"messages": q, "context": CTX, "answer": answer, "sig": ev[-1]["sig"], "rating": "down",
+              "correction": "P95 +5.2% is the 95th percentile of 15-day returns.", "model": "qwen-test"}
+        assert httpx.post(base + "/api/chat/feedback", json=fb).json() == {"ok": True, "saved": "correction"}
+        assert httpx.post(base + "/api/chat/feedback", json=dict(fb, answer=answer + " (edited)")).status_code == 403
+        assert httpx.post(base + "/api/chat/feedback", json=dict(fb, context={"forged": 1})).status_code == 403
+
+        assert httpx.get(base + "/api/chat/dataset").status_code == 401
+        auth = {"Authorization": "Bearer adm"}
+        sft = [json.loads(l) for l in httpx.get(base + "/api/chat/dataset?kind=sft", headers=auth).text.splitlines()]
+        assert len(sft) == 1 and sft[0]["messages"][-1] == {"role": "assistant", "content": fb["correction"]}
+        assert sft[0]["messages"][0]["role"] == "system" and sft[0]["messages"][1] == q[0]
+        dpo = [json.loads(l) for l in httpx.get(base + "/api/chat/dataset?kind=dpo", headers=auth).text.splitlines()]
+        assert dpo[0]["chosen"] == fb["correction"] and dpo[0]["rejected"] == answer
+    finally:
+        server.should_exit = True
+
+
+def test_chat_limits(llm, tmp_path):
+    server, base = serve(Synthesizer(url=llm, model="qwen-test", worker_token="", data_dir=tmp_path, chat_per_minute=2))
+    try:
+        ask = {"messages": [{"role": "user", "content": "hi"}], "context": {}}
+        assert httpx.post(base + "/api/chat", json=dict(ask, context={"x": "y" * 30000})).status_code == 422
+        bad = {"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}], "context": {}}
+        assert httpx.post(base + "/api/chat", json=bad).status_code == 422
+        assert httpx.post(base + "/api/chat", json=dict(ask, messages=[{"role": "system", "content": "x"}])).status_code == 422
+        assert httpx.post(base + "/api/chat", json=ask).status_code == 200
+        assert httpx.post(base + "/api/chat", json=ask).status_code == 200
+        assert httpx.post(base + "/api/chat", json=ask).status_code == 429
+    finally:
+        server.should_exit = True
