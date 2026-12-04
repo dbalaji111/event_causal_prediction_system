@@ -33,11 +33,10 @@ from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, field_validator
 
+import synth_prompt
 from llm_stream import LLMError, ping, stream_chat
+from synth_prompt import SYSTEM
 
-SYSTEM = ("You are a commodities (gold/XAU) markets analyst. You write concise analyst notes from the numbers you are "
-          "given. Never invent numbers, dates or events that are not in the input. Be direct about uncertainty, thin "
-          "data and approximations. Plain prose, no headings, no bullet lists.")
 WORKER_SEEN_S = 45          # a worker that has not polled for this long counts as offline
 PICKUP_S = 20               # how long a request waits for the worker to take it
 
@@ -93,32 +92,7 @@ class ResultIn(BaseModel):
 
 
 def build_prompt(b: SynthIn) -> str:
-    def pct(x):
-        return f"{x:+.1f}%"
-    cone = []
-    for h in ("7", "15", "30"):
-        c = b.cone.get(h)
-        cone.append(f"{h}d: no estimate (too few analogues at this horizon)" if c is None else
-                    f"{h}d: median {pct(c.median)}, P5 {pct(c.p5)}, P95 {pct(c.p95)}"
-                    + (" (bimodal: two distinct scenarios)" if c.bimodal else "")
-                    + (" [empirical percentiles, not a full KDE posterior]" if c.approx else ""))
-    beh = (f"{b.behaviour.mode}: {b.behaviour.over:.0%} of precedents faded (reversed), {b.behaviour.under:.0%} extended, "
-           f"{b.behaviour.agree:.0%} agreed on the sign of the 15-day move" if b.behaviour else "not computed")
-    return (
-        "Write a 250-350 word analyst note on the retrieval-based analysis of one news event below.\n\n"
-        f"BASE EVENT:\n\"{b.headline}\"\nType: {b.event_type or '-'} · Severity: {b.severity or '-'}\n\n"
-        f"ANALOGUES: {b.n_analogues} historical headlines retrieved by embedding similarity.\n"
-        f"By type: {', '.join(f'{t} ({n})' for t, n in b.analogue_types.items()) or '-'}\n"
-        f"Behaviour vs these analogues: {beh}\n\n"
-        "15-DAY OUTCOMES of those analogues (historical returns, bucketed):\n"
-        + ("\n".join(f"{k}: {n}" for k, n in b.outcome_counts.items()) or "-") + "\n\n"
-        "FORECAST CONE (KDE posterior over the analogues, or empirical percentiles where noted):\n"
-        + "\n".join(cone) + "\n\n"
-        f"COMPOSITE DECISION SCORE: {'-' if b.score is None else round(b.score)}/100 ({b.label or '-'}): "
-        f"{b.recommendation or '-'}\n\n"
-        "Write one flowing narrative: what the event is, what historical precedent it echoes and whether that history "
-        "says fade the first reaction or follow it, the realistic range of outcomes at each horizon and how it changes "
-        "over time, and what that implies for how a trader should act. Use only the numbers above.")
+    return synth_prompt.build_prompt(b.model_dump())
 
 
 class _Job:

@@ -181,3 +181,13 @@ def test_disabled():
         assert httpx.post(base + "/api/synthesis", json=BODY).status_code == 503
     finally:
         server.should_exit = True
+
+
+def test_prompt_lab_pieces():
+    from synth_prompt import facts_from_event, numbers_not_in_input
+    snap = json.loads((Path(__file__).resolve().parent.parent / "redflag_market_kit" / "static_snapshot.json").read_text())
+    for e in snap["events"][:50]:
+        f = facts_from_event(e, snap["market"]["severity_labels"])
+        SynthIn(**f)                                     # the server accepts what the lab builds
+    prompt = build_prompt(SynthIn(**BODY))
+    assert numbers_not_in_input("Median +0.9% at 15 days, P95 5.2%, 60% faded; up 12.5% soon.", prompt) == ["12.5"]

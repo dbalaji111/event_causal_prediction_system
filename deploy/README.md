@@ -68,6 +68,19 @@ the worker reconnects by itself.
 between notes (no one-minute load the first time), set `OLLAMA_KEEP_ALIVE=24h` on the MSI. Set Windows power options so
 the MSI does not sleep while it is plugged in.
 
+**Try prompts and models first.** `prompt_lab.py` runs the same prompt on your machine without the terminal: it takes
+a real event from the dashboard snapshot, builds exactly the input the live page sends, and reports speed and any
+numbers the model made up. Run it on the MSI from the repo's `deploy/` folder:
+
+```
+python prompt_lab.py --list fed                                    # find events
+python prompt_lab.py --event 12 --show-prompt                      # one event, see the prompt
+python prompt_lab.py --random 3 --model qwen2.5:7b-instruct,qwen3:8b --save compare.md   # compare models
+python prompt_lab.py --event 12 --template my_prompt.txt           # your own wording ({facts} = the numbers)
+```
+
+The live prompt is in `synth_prompt.py`; change it there and the terminal uses the new wording after a redeploy.
+
 **Direct mode.** If the MSI already has an address the server can reach (a Cloudflare Tunnel or Tailscale Funnel), set
 `SYNTH_URL` instead and the server calls it itself. Never expose Ollama to the internet without a token in front of it.
 
