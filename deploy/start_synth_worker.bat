@@ -3,6 +3,9 @@ rem Starts the AI-synthesis worker on this PC (the MSI) and restarts it if it st
 rem Once: setx SYNTH_WORKER_TOKEN "the-token-set-on-Railway", then open a new window.
 set SYNTH_SERVER=https://terminal.brahmanda.com.au
 set SYNTH_MODEL=qwen2.5:7b-instruct
+rem Optional: your own model for one task (empty = use SYNTH_MODEL), e.g. set SYNTH_NOTE_MODEL=brahmanda-causal
+set SYNTH_NOTE_MODEL=
+set SYNTH_CHAT_MODEL=
 cd /d "%~dp0"
 if "%SYNTH_WORKER_TOKEN%"=="" (
   echo SYNTH_WORKER_TOKEN is not set. Run:  setx SYNTH_WORKER_TOKEN "your-token"  then open a new window.

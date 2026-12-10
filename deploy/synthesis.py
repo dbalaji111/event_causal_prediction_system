@@ -8,6 +8,7 @@ Two ways to reach it; set either or both (the worker wins while it is connected)
   direct                This server calls the MSI's LLM itself. Needs an address the server can reach (a Cloudflare
                         Tunnel or Tailscale Funnel URL), ideally behind a token.
                             server env:  SYNTH_URL=https://...  SYNTH_MODEL=qwen2.5:7b-instruct
+                                         SYNTH_NOTE_MODEL / SYNTH_CHAT_MODEL: a different model per task (optional)
                                          SYNTH_API=ollama|openai  SYNTH_TOKEN=<sent as Bearer, optional>
 
 Other settings: SYNTH_TIMEOUT (seconds to wait for the first words, default 180), SYNTH_MAX_TOKENS (700),
@@ -149,8 +150,9 @@ def build_prompt(b: SynthIn) -> str:
 
 
 class _Job:
-    def __init__(self, messages: list, max_tokens: int = 700, num_ctx: Optional[int] = None):
+    def __init__(self, messages: list, max_tokens: int = 700, num_ctx: Optional[int] = None, task: str = "note"):
         self.id = uuid.uuid4().hex
+        self.task = task
         self.messages = messages
         self.max_tokens, self.num_ctx = max_tokens, num_ctx
         self.out: "queue.Queue[tuple]" = queue.Queue()
@@ -168,6 +170,8 @@ class Synthesizer:
         self.url = url if url is not None else env("SYNTH_URL", "")
         self.api = (api or env("SYNTH_API", "ollama")).lower()
         self.model = model or env("SYNTH_MODEL", "qwen2.5:7b-instruct")
+        # one model per task (direct mode); the worker sends its own choice with every poll
+        self.task_models = {"note": env("SYNTH_NOTE_MODEL", "") or self.model, "chat": env("SYNTH_CHAT_MODEL", "") or self.model}
         self.token = token if token is not None else env("SYNTH_TOKEN", "")
         self.worker_token = worker_token if worker_token is not None else env("SYNTH_WORKER_TOKEN", "")
         self.timeout = float(timeout or env("SYNTH_TIMEOUT", "180"))
@@ -185,6 +189,7 @@ class Synthesizer:
         self.active: Dict[str, _Job] = {}
         self.worker_seen = 0.0
         self.worker_model: Optional[str] = None
+        self.worker_task_models: Dict[str, str] = {}
         self._busy = False
         self._direct = {"online": None, "checked": 0.0, "error": None}
         self._direct_lock = threading.Lock()
@@ -202,8 +207,9 @@ class Synthesizer:
     def _check_direct(self):
         try:
             models = ping(self.url, self.api, self.token or None)
-            ok, err = True, (None if not models or self.model in models or self.api != "ollama"
-                             else f"model {self.model} is not on that server ({', '.join(models[:5])})")
+            missing = [m for m in dict.fromkeys(self.task_models.values()) if models and m not in models]
+            ok, err = True, (None if not missing or self.api != "ollama"
+                             else f"model {', '.join(missing)} is not on that server ({', '.join(models[:5])})")
         except LLMError as e:
             ok, err = False, str(e)
         self._direct.update(online=ok and err is None, error=err, checked=time.monotonic())
@@ -226,12 +232,22 @@ class Synthesizer:
             return {"enabled": False}
         if self.worker_online():
             return {"enabled": True, "online": True, "mode": "worker", "model": self.worker_model, "busy": self._busy,
-                    "chat": self.chat_on}
+                    "chat": self.chat_on, "models": self.models_for()}
         direct = self.direct_online()
         return {"enabled": True, "online": bool(direct), "mode": "direct" if self.url else "worker",
                 "model": self.model if self.url else self.worker_model, "busy": self._busy,
-                "checking": direct is None and bool(self.url), "chat": self.chat_on,
+                "checking": direct is None and bool(self.url), "chat": self.chat_on, "models": self.models_for(),
                 "detail": self._direct["error"] if self.url else "the MSI worker is not connected"}
+
+    def models_for(self, task: Optional[str] = None):
+        """The model that writes each task: the worker's choice while it is connected, else the server's settings."""
+        if self.worker_online():
+            m = {t: self.worker_task_models.get(t) or self.worker_model for t in ("note", "chat")}
+        elif self.url:
+            m = dict(self.task_models)
+        else:
+            m = {"note": None, "chat": None}
+        return m[task] if task else m
 
     # ── running a note ──────────────────────────────────────────────────────────────────────────────────────────
     def _allow(self, ip: str, kind: str = "note") -> bool:
@@ -250,10 +266,11 @@ class Synthesizer:
         blob = json.dumps({"m": messages, "c": context, "a": answer}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         return hmac.new(self.secret, blob.encode("utf-8"), hashlib.sha256).hexdigest()
 
-    def _start_direct(self, messages: list, out: "queue.Queue[tuple]", stop: threading.Event, max_tokens: int):
+    def _start_direct(self, messages: list, out: "queue.Queue[tuple]", stop: threading.Event, max_tokens: int,
+                      model: str):
         """Streams from the LLM in a thread into `out`, the same queue shape the worker fills."""
         def work():
-            gen = stream_chat(self.url, self.model, messages, self.api, self.token or None, self.timeout, max_tokens,
+            gen = stream_chat(self.url, model, messages, self.api, self.token or None, self.timeout, max_tokens,
                               num_ctx=self.num_ctx)
             try:
                 for piece in gen:
@@ -269,16 +286,16 @@ class Synthesizer:
 
     def run(self, body: SynthIn, stop: Optional[threading.Event] = None) -> Iterator[str]:
         messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": build_prompt(body)}]
-        return self.stream_messages(messages, stop, self.max_tokens)
+        return self.stream_messages(messages, stop, self.max_tokens, task="note")
 
     def run_chat(self, body: ChatIn, stop: Optional[threading.Event] = None) -> Iterator[str]:
         history = [m.model_dump() for m in body.messages][-12:]
         messages = synth_prompt.chat_messages(history, body.context)
         return self.stream_messages(messages, stop, min(self.max_tokens, 600),
-                                    sign=lambda answer: self.sign(history, body.context, answer))
+                                    sign=lambda answer: self.sign(history, body.context, answer), task="chat")
 
     def stream_messages(self, messages: list, stop: Optional[threading.Event] = None, max_tokens: int = 700,
-                        sign: Optional[Callable[[str], str]] = None) -> Iterator[str]:
+                        sign: Optional[Callable[[str], str]] = None, task: str = "note") -> Iterator[str]:
         """Server-sent events: start, meta, text (many), then done or error. A comment line every 2 s keeps the
         connection open through proxies while the model loads. Setting `stop` (the visitor left) ends it within 2 s
         and tells the worker to stop. With `sign`, the done event carries a signature of the answer (for feedback)."""
@@ -300,15 +317,15 @@ class Synthesizer:
         self._busy, job, n, answer = True, None, 0, []
         try:
             if self.worker_online():
-                job = _Job(messages, max_tokens, self.num_ctx)
+                job = _Job(messages, max_tokens, self.num_ctx, task)
                 self.active[job.id] = job
                 self.jobs.put(job)
                 out = job.out
-                yield ev(type="meta", mode="worker", model=self.worker_model)
+                yield ev(type="meta", mode="worker", model=self.models_for(task))
             elif self.url:
                 out = queue.Queue()
-                self._start_direct(messages, out, stop, max_tokens)
-                yield ev(type="meta", mode="direct", model=self.model)
+                self._start_direct(messages, out, stop, max_tokens, self.task_models[task])
+                yield ev(type="meta", mode="direct", model=self.task_models[task])
             else:
                 yield ev(type="error", code="offline", message="The MSI is offline (its worker is not connected).")
                 return
@@ -427,10 +444,11 @@ class Synthesizer:
                                      headers={"Content-Disposition": f'attachment; filename="chat_{kind}.jsonl"'})
 
         @app.get("/api/synth/worker/next")
-        def worker_next(request: Request, model: str = "", wait: float = 25):
+        def worker_next(request: Request, model: str = "", note_model: str = "", chat_model: str = "", wait: float = 25):
             self._worker_auth(request)
             self.worker_seen = time.monotonic()
             self.worker_model = model[:80] or self.worker_model
+            self.worker_task_models = {t: m[:80] for t, m in (("note", note_model), ("chat", chat_model)) if m}
             deadline = time.monotonic() + max(1.0, min(wait, 30.0))
             while (left := deadline - time.monotonic()) > 0:
                 try:
@@ -441,7 +459,8 @@ class Synthesizer:
                     continue
                 job.picked.set()
                 self.worker_seen = time.monotonic()
-                return {"id": job.id, "messages": job.messages, "max_tokens": job.max_tokens, "num_ctx": job.num_ctx}
+                return {"id": job.id, "messages": job.messages, "max_tokens": job.max_tokens, "num_ctx": job.num_ctx,
+                        "task": job.task}
             self.worker_seen = time.monotonic()
             return Response(status_code=204)
 

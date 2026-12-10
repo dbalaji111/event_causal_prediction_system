@@ -41,7 +41,8 @@ class FakeLLM(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        body = json.dumps({"models": [{"name": "qwen-test"}], "data": [{"id": "qwen-test"}]}).encode()
+        body = json.dumps({"models": [{"name": "qwen-test"}, {"name": "causal-test"}],
+                           "data": [{"id": "qwen-test"}, {"id": "causal-test"}]}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
         self.wfile.write(body)
 
@@ -100,7 +101,7 @@ def test_strip_thinking_split_tags():
 def test_stream_chat_both_apis(llm):
     assert "".join(stream_chat(llm, "qwen-test", [{"role": "user", "content": "x"}])) == "Gold rallied on safe-haven demand."
     assert "".join(stream_chat(llm, "qwen-test", [], api="openai")) == "Gold rallied on safe-haven demand."
-    assert ping(llm) == ["qwen-test"]
+    assert ping(llm) == ["qwen-test", "causal-test"]
     with pytest.raises(LLMError):
         list(stream_chat("http://127.0.0.1:9", "m", []))
 
@@ -128,7 +129,7 @@ def test_worker_mode_end_to_end(llm, monkeypatch):
     try:
         assert httpx.get(base + "/api/synthesis/status").json() == {
             "enabled": True, "online": False, "mode": "worker", "model": None, "busy": False, "checking": False,
-            "chat": True, "detail": "the MSI worker is not connected"}
+            "chat": True, "models": {"note": None, "chat": None}, "detail": "the MSI worker is not connected"}
         assert read_events(base)[-1]["code"] == "offline"
         assert httpx.get(base + "/api/synth/worker/next", headers={"Authorization": "Bearer wrong"}).status_code == 401
 
@@ -258,5 +259,38 @@ def test_chat_limits(llm, tmp_path):
         assert httpx.post(base + "/api/chat", json=ask).status_code == 200
         assert httpx.post(base + "/api/chat", json=ask).status_code == 200
         assert httpx.post(base + "/api/chat", json=ask).status_code == 429
+    finally:
+        server.should_exit = True
+
+
+def test_a_different_model_per_task(llm, tmp_path, monkeypatch):
+    """Your own fine-tuned model for the note, the base model for the chat: worker mode and direct mode."""
+    monkeypatch.setenv("SYNTH_WORKER_TOKEN", "tok")
+    synth = Synthesizer(url="", worker_token="tok", data_dir=tmp_path, per_minute=10, chat_per_minute=10)
+    server, base = serve(synth)
+    try:
+        args = ["--server", base, "--ollama", llm, "--model", "qwen-test", "--note-model", "causal-test"]
+        assert synth_worker.main(args + ["--check"]) == 0
+        assert synth_worker.main(args[:-1] + ["not-installed", "--check"]) == 1
+        threading.Thread(target=synth_worker.main, args=(args,), daemon=True).start()
+        for _ in range(100):
+            if synth.worker_online():
+                break
+            time.sleep(0.05)
+        assert httpx.get(base + "/api/synthesis/status").json()["models"] == {"note": "causal-test", "chat": "qwen-test"}
+        ev = read_events(base)
+        assert ev[1]["model"] == "causal-test" and FakeLLM.seen[-1]["model"] == "causal-test"
+        ev = read_chat(base, {"messages": [{"role": "user", "content": "Explain the score"}], "context": CTX})
+        assert ev[1]["model"] == "qwen-test" and FakeLLM.seen[-1]["model"] == "qwen-test" and ev[-1]["type"] == "done"
+    finally:
+        server.should_exit = True
+
+    monkeypatch.setenv("SYNTH_NOTE_MODEL", "causal-test")
+    direct = Synthesizer(url=llm, model="qwen-test", worker_token="", data_dir=tmp_path)
+    server, base = serve(direct)
+    try:
+        assert read_events(base)[1]["model"] == "causal-test" and FakeLLM.seen[-1]["model"] == "causal-test"
+        ev = read_chat(base, {"messages": [{"role": "user", "content": "hi"}], "context": {}})
+        assert ev[1]["model"] == "qwen-test" and FakeLLM.seen[-1]["model"] == "qwen-test"
     finally:
         server.should_exit = True

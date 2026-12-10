@@ -1290,7 +1290,8 @@ function updateAiStatus(){
   const st = serverAi();
   let txt, col = "";
   if(AI_SAMPLE) txt = "Claude writes the note.";
-  else if(st && st.online){ txt = `AI on your MSI is online${st.model ? " · " + st.model : ""}${st.busy ? " · writing another note" : ""}.`; col = "var(--up)"; }
+  else if(st && st.online){ const m = (st.models && st.models.note) || st.model;
+    txt = `AI on your MSI is online${m ? " · " + m : ""}${st.busy ? " · writing another note" : ""}.`; col = "var(--up)"; }
   else if(st){ txt = `AI on your MSI looks offline${st.detail ? " (" + st.detail + ")" : ""}. You can still try, or use “Generate analyst report” above for a template note.`; col = "var(--warn)"; }
   else if(LIVE) txt = "AI synthesis is not set up on this server yet (see deploy/synthesis.py).";
   else txt = "Not available in this view: open the live terminal, or this page as a Claude Artifact.";
@@ -1983,7 +1984,7 @@ function chatStatus(){
   const st = serverAi();
   $("chatStatus").textContent = AI_SAMPLE ? "Claude"
     : st && st.chat === false ? "chat is switched off on this server"
-    : st ? (st.online ? `● your MSI · ${st.model || "model"}${st.busy ? " · busy" : ""}` : "○ your MSI looks offline: you can still try")
+    : st ? (st.online ? `● your MSI · ${(st.models && st.models.chat) || st.model || "model"}${st.busy ? " · busy" : ""}` : "○ your MSI looks offline: you can still try")
     : "not connected: open the live terminal";
   $("chatStatus").style.color = st && st.online ? "var(--up)" : st ? "var(--warn)" : "";
   const d = S.result;

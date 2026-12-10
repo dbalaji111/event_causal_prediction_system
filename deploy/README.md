@@ -103,6 +103,13 @@ loss before and after, and prints the commands to load the result into Ollama. C
 `prompt_lab.py` before switching the worker's `SYNTH_MODEL` to it. A few dozen good corrections improve tone and field
 explanations; fine-tuning does not teach the model new market facts.
 
+**Your own model (e.g. a fine-tuned Qwen) for one task.** Load it into Ollama on the MSI (`ollama create
+brahmanda-causal -f Modelfile`), then set it per task in `start_synth_worker.bat`: `SYNTH_NOTE_MODEL=brahmanda-causal`
+for the analyst note, `SYNTH_CHAT_MODEL` for the chat; empty means `SYNTH_MODEL`. Same on the command line:
+`python synth_worker.py --model qwen2.5:7b-instruct --note-model brahmanda-causal`. `--check` tests every model, and
+the terminal shows which model wrote each note and chat answer. In direct mode the server variables are the same names.
+Compare first: `python prompt_lab.py --random 5 --model brahmanda-causal,qwen2.5:7b-instruct`.
+
 **Direct mode.** If the MSI already has an address the server can reach (a Cloudflare Tunnel or Tailscale Funnel), set
 `SYNTH_URL` instead and the server calls it itself. Never expose Ollama to the internet without a token in front of it.
 
@@ -112,6 +119,7 @@ explanations; fine-tuning does not teach the model new market facts.
 | `SYNTH_URL` | – | direct mode: base URL of the LLM server |
 | `SYNTH_API` | `ollama` | direct mode: `ollama`, or `openai` for LM Studio, llama.cpp, vLLM |
 | `SYNTH_MODEL` | `qwen2.5:7b-instruct` | direct mode: the model name |
+| `SYNTH_NOTE_MODEL` / `SYNTH_CHAT_MODEL` | `SYNTH_MODEL` | direct mode: a different model for the note / the chat |
 | `SYNTH_TOKEN` | – | direct mode: sent as `Authorization: Bearer` |
 | `SYNTH_TIMEOUT` | 180 | seconds to wait for the first words (model loading) |
 | `SYNTH_MAX_TOKENS` | 700 | length limit of a note |
